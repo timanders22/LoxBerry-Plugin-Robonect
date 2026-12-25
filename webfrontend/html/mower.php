@@ -68,7 +68,10 @@
  * enthaelt KEIN Passwort und darf daher bedenkenlos in der Loxone-Projektdatei stehen.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 require_once __DIR__ . '/mower_lib.php';
+if (!isset($_GET['probe'])) { schaubild_band_http('cmd', array('dev', 'p')); }
 
 /* A1 (06.09.2026, gemessen): DER RIEGEL, UND ZWAR VOR ALLEM ANDEREN.
  *
@@ -146,7 +149,7 @@ function mo_token_ok() {
     $soll = isset($cfg['aktionstoken']) ? (string) $cfg['aktionstoken'] : '';
     if ($soll === '') { return false; }
     $ist = (isset($_GET['token']) && is_string($_GET['token'])) ? $_GET['token'] : '';
-    return hash_equals($soll, $ist);
+    return schaubild_band_frei(hash_equals($soll, $ist));
 }
 
 /** Kein Token eingerichtet? Dann sagt die Antwort das - und nicht "falsch". */

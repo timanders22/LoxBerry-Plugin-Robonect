@@ -30,6 +30,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
  * "Einstellungen sichern" und "Einstellungen zurueckspielen" - mo_sicherung_beschreibung(). Liegt neben dieser
  * Datei, legt beim Einbinden nur Funktionen an und schuetzt sich selbst gegen doppeltes Laden. */
 require_once __DIR__ . '/sicherung.php';
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.1.41, Regeln/07)
 
 
@@ -256,6 +257,7 @@ function mo_vorgaben()
     'notify' => array(),
     'tts' => array(),
     'meldung' => meld_vorgaben(mo_meld_anlaesse(), mo_meld_haken_vorgabe()),     // 1.1.41: Meldungen an SignalBot, ab Werk aus
+    'schaubild' => schaubild_vorgaben(),
     'aktionstoken' => '',          // schuetzt ?cmd= (unangemeldeter Endpunkt)
     'stat_ein' => 0,              // Einsatzstatistik fuehren (ab Werk AUS)
     /* 1.1.33: die beiden Schluessel des Sprachmoduls (Regeln "Wann gesprochen wird", Herkunft uebernommener Sprechtoken).
@@ -3246,20 +3248,6 @@ function mo_tts()
 }
 
 /**
- * Eine Ansage sprechen (Cron: mo_events_check()). Rueckgabe wie bis 1.1.17: array(gesprochen?,
- * Grund als Klartext oder '', Antwortzeile von Alexa-NG/Chromecast oder ''). Ins Protokoll nur die
- * Kurzform ansage_kurz() (Art, Stand, Zeichenzahl, HTTP-Code, Kennung). Keine Wiederholung, kein
- * Wechsel auf einen anderen Lautsprecher.
- */
-function mo_say($text)
-{
-    $k = mo_ansage_k();
-    $r = ansage_sprechen((string) $text, mo_ansage_vor_ort(), $k);
-    mo_log('Ansage: ' . ansage_kurz($r));
-    return array($r['stand'] === 1, $r['stand'] === 1 ? '' : ansage_kennung_text($r['kennung'], $k), $r['zeile']);
-}
-
-/**
  * Die Zeile "Sprachausgabe" im Reiter Test: array(Stand 1/0/2, HTML). Alexa-NG und Chromecast 4 Lox
  * NG werden nur bei geoeffnetem Reiter Test gefragt (selftest=1, spricht nicht); der Music Server
  * nie (eine Probe spraeche). Ist "Audioausgabe aktiv" aus, ist die Zeile ein Strich - aus ist eine
@@ -3895,7 +3883,7 @@ function mo_flash_lesen()
  * Der Schreibweg ist der, den die Linie ohnehin benutzt - hier wird kein
  * Verhalten geaendert, nur ein vorhandenes zusammengefasst.
  */
-function mo_config_speichern($cfg)
+function mo_config_speichern($cfg, $leeren = true)
 {
     $p = mo_paths();
     $js = json_encode($cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE
@@ -3925,7 +3913,7 @@ function mo_config_speichern($cfg)
      * Beides steht hier und nicht beim Aufrufer: einen Aufrufer kann man
      * vergessen, eine gemeinsame Funktion nicht. */
     mo_zweitschrift_schreiben($cfg);
-    foreach (glob(mo_tmpdir() . '/state_*.json') ?: array() as $g) { @unlink($g); }
+    if ($leeren) { foreach (glob(mo_tmpdir() . '/state_*.json') ?: array() as $g) { @unlink($g); } }
     return true;
 }
 
@@ -4010,7 +3998,7 @@ function mo_nennen($k)
         'blade_base' => 'TEXT.NULLPUNKT_STUNDEN_BEIM_LETZTEN_WEC', 'mqtt_topic' => 'TEXT.TOPIC_PRFIX',
         'mqtt_enabled' => 'TEXT.ZUSTAND_PER_MQTT_VERFFENTLICHEN', 'stat_ein' => 'TEXT.STAT_EIN',
         'befehle_mqtt_ein' => 'BEFEHL.HAKEN_EIN', 'befehle_mqtt_steuern' => 'BEFEHL.HAKEN_STEUERN',
-        'aktionstoken' => 'TEXT.H_TOKEN', 'mowers' => 'TEXT.NENN_MAEHER', 'notify' => 'TEXT.MELDUNGEN',
+        'aktionstoken' => 'TEXT.H_TOKEN', 'schaubild' => 'SCHAUBILD.REITER', 'mowers' => 'TEXT.NENN_MAEHER', 'notify' => 'TEXT.MELDUNGEN',
         'tts' => 'TEXT.SPRACHAUSGABE', 'tts.mode' => 'TEXT.AUDIO_AUSGABE', 'tts.ip' => 'TEXT.IP_DES_AUDIO_SERVERS',
         'tts.port' => 'TEXT.PORT', 'tts.zones' => 'TEXT.ZONEN', 'tts.volume' => 'TEXT.LAUTSTRKE',
         'tts.lang' => 'TEXT.SPRACHE', 'tts.template' => 'TEXT.URL_VORLAGE_FR_AUDIOSERVER4HOME_MS',
@@ -4141,6 +4129,7 @@ function mo_wert_pruefen($k, $v)
         foreach ($f as $x) { $m[] = mo_mangel('', $k, htmlspecialchars(meld_beanstandung_text($x, mo_meld_k()), ENT_QUOTES, 'UTF-8')); }
         return array(null, $m);
     }
+    if ($k === 'schaubild') { return schaubild_block_ok($v) ? array($v, array()) : array(null, array(mo_mangel('', $k, sprintf(mo_t('TEXT.SICH_WERT'), mo_nennen_e($k))))); }
     switch ($k) {
         case 'mowers':
             if (!is_array($v)) { return array(null, array(mo_mangel('', $k, sprintf(mo_t('TEXT.SICH_WERT'), mo_nennen_e($k))))); }
@@ -4346,6 +4335,7 @@ function mo_sicherung_beschreibung()
         'mowers' => sicherung_liste(array('name', 'ip', 'user', 'pass', 'blade_hours', 'blade_base')),
         'notify' => sicherung_block(array('audio', 'push', 'fehler', 'fertig', 'messer', 'akku')),
         'meldung' => meld_sicherung_knoten(mo_meld_anlaesse(), mo_meld_k()),     // 1.1.41
+        'schaubild' => schaubild_sicherung_knoten(array('t' => 'mo_t')),
         'tts' => sicherung_block($tts_s, $tts_knoten) + array(
             'sichern' => 'ansage_sicherung_bereinigen',
             'pruefen' => function ($w, $k = '', $neu = null, $roh = null) {
@@ -5032,6 +5022,9 @@ function mo_selbsttest($datei, array $reiter, $test_offen = false)
     list($ok, $txt) = mo_mqtt_v2_haken_lage();           $add('PRUEF.V2_HAKEN', $ok, $txt);
     list($ok, $txt) = mo_pruef_bruecke();                $add('PRUEF.BRUECKE', $ok, $txt);
 
+    list($ok, $txt) = schaubild_pruefzeile(require dirname($datei) . '/schaubild_linie.php');
+    $add('SCHAUBILD.PRUEFUNG', $ok ? 1 : 0, mw_e($txt));
+
     // --- Die eigene Datei
     list($ok, $txt) = mo_reiterprobe($reiter, $datei);   $add('PRUEF.REITER', $ok, $txt);
     list($ok, $txt) = mo_formularprobe($datei);          $add('PRUEF.FORMULARE', $ok, $txt);
@@ -5405,7 +5398,7 @@ function mo_spaet_schluessel()
 {
     /* 1.1.33: ansage_regeln - bis 1.1.32 stand der Schluessel nicht in mo_vorgaben(); eine aeltere Sicherung kennt
      * ihn trotzdem (mo_sicherung_erzeugen() gab die ganze Konfiguration aus). Fehlt er, gelten die Regeln ab Werk. */
-    return array('befehle_mqtt_ein', 'befehle_mqtt_steuern', 'ansage_regeln');
+    return array('befehle_mqtt_ein', 'befehle_mqtt_steuern', 'ansage_regeln', 'schaubild');
 }
 
 /* Der Escape-Helfer gehoert in die Bibliothek, nicht in

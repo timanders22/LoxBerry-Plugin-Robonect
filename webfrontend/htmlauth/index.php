@@ -34,6 +34,10 @@
  * setzt ihn in Abschnitt 5. Die Pruefzeile dazu steht im Reiter Test.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('m_bbase' => 1, 'm_bhours' => 1, 'm_del' => 1, 'm_ip' => 1, 'm_name' => 1, 'm_pass' => 1, 'm_user' => 1,
+    'tts_ziel_art' => 1, 'tts_ziel_ein' => 1, 'tts_ziel_laut' => 1, 'tts_ziel_loeschen' => 1, 'tts_ziel_sprache' => 1,
+    'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
 
@@ -187,6 +191,7 @@ if ($mw_ist_post) {
  */
 $mw_reiter = array(
     'tab-settings' => mo_t('REITER.EINSTELLUNGEN'),
+    'tab-schaubild' => mo_t('SCHAUBILD.REITER'),
     'tab-mqtt'     => mo_t('REITER.MQTT'),
     'tab-loxone'   => mo_t('REITER.LOXONE'),
     'tab-test'     => mo_t('REITER.TEST'),
@@ -250,6 +255,16 @@ function mw_post_zelle($name, $i)
 {
     if (!isset($_POST[$name]) || !is_array($_POST[$name]) || !array_key_exists($i, $_POST[$name])) { return ''; }
     return is_string($_POST[$name][$i]) ? $_POST[$name][$i] : null;
+}
+
+/* --- Schaubild (schaubild.php, schaubild_linie.php) --- */
+$mw_sb = require __DIR__ . '/schaubild_linie.php';
+$mw_sb_felder = mo_fmt_feld() . '<input data-role="none" type="hidden" name="activetab" value="tab-schaubild">';
+if (!$mw_war_post) { schaubild_abruf($mw_sb, $mw_sb_felder); }
+if ($mw_ist_post && isset($_POST['action']) && $_POST['action'] === 'schaubild') {
+    list($mw_sb_ok, $mw_sb_satz) = schaubild_absenden($mw_sb, $_POST);
+    if ($mw_sb_ok) { $mw_ok[] = mw_e($mw_sb_satz); } else { $mw_fehler[] = mw_e($mw_sb_satz); }
+    $mw_tab = 'tab-schaubild';
 }
 
 /* --- Downloads zuerst: sie enden mit exit und muessen VOR lbheader() ---
@@ -773,7 +788,14 @@ $mw_host = mw_e(isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : '<loxberr
 .sm-kachel { border: 1px solid #ddd; border-radius: 10px; padding: 10px 14px; min-width: 130px; }
 .sm-kachel b { display: block; font-size: 1.35em; color: #33691e; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
-.sm-knopfreihe form { margin: 0; display: flex; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 /* LoxBerry bringt jQuery Mobile mit. Das formatiert JEDES <button> mit eigenem
    Hintergrund UND eigenen Hover-Regeln. Ohne !important steht weisse Schrift
    auf hellgrauem Grund - und beim Ueberfahren weiss auf weiss. Die
@@ -884,6 +906,8 @@ $mw_kalt = $mw_lauf['ts'] > 0 ? time() - (int) $mw_lauf['ts'] : -1; ?>
 <div class="sm-tabs">
 	<a class="sm-tab<?php echo $mw_tab === 'tab-settings' ? ' sm-active' : ''; ?>" data-ziel="tab-settings"
 	   href="index.php?form=settings"><?php echo mw_e($mw_reiter['tab-settings']); ?></a>
+	<a class="sm-tab<?php echo $mw_tab === 'tab-schaubild' ? ' sm-active' : ''; ?>" data-ziel="tab-schaubild"
+	   href="index.php?form=schaubild"><?php echo mw_e($mw_reiter['tab-schaubild']); ?></a>
 	<a class="sm-tab<?php echo $mw_tab === 'tab-mqtt' ? ' sm-active' : ''; ?>" data-ziel="tab-mqtt"
 	   href="index.php?form=mqtt"><?php echo mw_e($mw_reiter['tab-mqtt']); ?></a>
 	<a class="sm-tab<?php echo $mw_tab === 'tab-loxone' ? ' sm-active' : ''; ?>" data-ziel="tab-loxone"
@@ -1079,6 +1103,12 @@ echo ansage_regeln_html(mo_ansage_regeln(), array(), array(), array(
     <button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="mo_zurueck" value="1"><?php echo mw_e(mo_t('TEXT.K_ZURUECK')); ?></button>
   </form>
 </div>
+</div>
+
+<!-- ================= Schaubild ================= -->
+<div class="sm-seite<?php echo $mw_tab === 'tab-schaubild' ? ' sm-active' : ''; ?>" id="tab-schaubild">
+<h2><?php echo mw_e(mo_t('SCHAUBILD.REITER')); ?></h2>
+<?php echo schaubild_reiter_html($mw_sb, $mw_sb_felder); ?>
 </div>
 
 <!-- ================= MQTT ================= -->
@@ -1760,5 +1790,6 @@ if (mo_mit_zielen()) { echo ansage_testknoepfe_html(mo_tts(), mo_ansage_k(), arr
     activate(<?php echo json_encode($mw_tab); ?>);
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php
 if ($mw_frame) { LBWeb::lbfooter(); }
