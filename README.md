@@ -18,6 +18,13 @@ Die Bausteine der beiden Baustein-Listen aus dem Reiter *Einbindung in Loxone* s
 auf den Seiten „Robonect“ und „Robonect Steuerung“ im [LoxBerry-Plugins Musterprojekt](https://github.com/timanders22/LoxBerry-Plugins-Musterprojekt),
 einer gemeinsamen Projektdatei mit allen Plugin-Seiten und Vorlagen.
 
+## Neu in 1.1.45
+
+- **Neu – Zustand im Healthcheck des LoxBerry:** Das Plugin meldet dem LoxBerry selbst, ob es arbeitet. Geprüft wird: der Lauf im Hintergrund, die Antwort jedes Mähers samt Anmeldung, das MQTT-Gateway und die Haken im Gateway V2. Zu sehen ist das in LoxBerry unter *Healthcheck*.
+- Fehlt in der `general.json` die Angabe, ob das MQTT-Gateway von selbst startet (LoxBerry 3.0), gilt es jetzt wie bei LoxBerry selbst als eingeschaltet. Bisher meldete das Plugin dort zu Unrecht, das Gateway sei aus.
+- Wird eine abgebrochene Aktualisierung wiederholt, etwa nach einem Stromausfall, kommen Einstellungen und Daten auf den Stand davor zurück.
+- Springt die Uhr des LoxBerry während einer Aktualisierung zurück, ruht der Hintergrundlauf trotzdem bis zu ihrem Ende. Bisher konnte er mitten in der Aktualisierung anlaufen.
+
 ## Neu in 1.1.44
 
 - **Neuer Reiter „Schaubild“:** Er zeigt je Mäher den Akku und die Messerstunden bis zum nächsten Wechsel als Ring, dazu eine Karte mit Zustand, Betriebsart und letztem Fehler. Starten, Anhalten, die Betriebsarten und „Messerwechsel quittieren“ gehen dort ebenfalls; Schalten ist ab Werk aus. Der Probelauf nennt Thema, Wert und Adresse für Loxone, darunter stehen die letzten 20 Befehle.

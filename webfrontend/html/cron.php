@@ -163,13 +163,14 @@ mo_events_check();
 $mo_gemessen = 0;
 $mo_anzahl = 0;
 $mo_stand = array();
+$mo_gut = array();
 
 /* ERST MESSEN. Der zweite Durchgang unten kostet nichts: mo_state()
  * speichert das Ergebnis zwischen - auch das gescheiterte. */
 foreach (mo_mowers() as $n => $m) {
     $mo_anzahl++;
     $mo_stand[$n] = mo_state($n);
-    if (!empty($mo_stand[$n]['ok'])) { $mo_gemessen = 1; }
+    if (!empty($mo_stand[$n]['ok'])) { $mo_gemessen = 1; $mo_gut[] = $n; }
 }
 
 /* DANN das Lebenszeichen fortschreiben - und ZWAR VOR dem Senden.
@@ -186,7 +187,7 @@ foreach (mo_mowers() as $n => $m) {
  * Es wird IMMER fortgeschrieben, auch wenn kein Maeher geantwortet hat -
  * genau dann ist es am wichtigsten: es unterscheidet "der Cron laeuft, der
  * Maeher schweigt" von "der Cron laeuft gar nicht mehr". */
-$mo_lauf = mo_lauf_vermerken($mo_gemessen);
+$mo_lauf = mo_lauf_vermerken($mo_gemessen, $mo_gut);
 
 /* DANN senden.
  *

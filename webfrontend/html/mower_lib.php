@@ -32,6 +32,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
 require_once __DIR__ . '/sicherung.php';
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.1.41, Regeln/07)
+require_once __DIR__ . '/gesund.php';
 
 
 /* Den LoxBerry-Wurzelordner ohne festen Systempfad bestimmen.
@@ -227,7 +228,7 @@ function mo_upgrade_marke_gilt()
     $roh = trim((string) @file_get_contents($p['marke']));
     if (preg_match('/^[0-9]{1,12}$/', $roh) !== 1) { return false; }
     $alter = time() - (int) $roh;
-    return $alter >= 0 && $alter < 3600;   // Frage 74 (18.11.2026): aus der Zukunft gilt nicht
+    return $alter >= -300 && $alter < 3600;
 }
 
 function mo_vorgaben()
@@ -553,7 +554,7 @@ function mo_config(&$zustand = null, $erzeugen = true) {
     $cfg = null;
 
     $roh = is_file($p['config']) ? (string) @file_get_contents($p['config']) : null;
-    if ($roh !== null && trim($roh) !== '' && trim($roh) !== '{}') {
+    if (!in_array(trim((string) $roh), array('', '{}', '[]'), true)) {
         $cfg = json_decode($roh, true);
         if (!is_array($cfg)) {
             /* Beschaedigt. Einmal beiseitelegen, damit sie nicht verloren
@@ -608,7 +609,7 @@ function mo_config(&$zustand = null, $erzeugen = true) {
         } else {
             $cfg = array();
             if ($zustand === 'kaputt') { $zustand = 'kaputt_ohne_zweitschrift'; }
-            elseif ($roh === null || trim($roh) === '' || trim($roh) === '{}') { $zustand = 'leer'; }
+            elseif (in_array(trim((string) $roh), array('', '{}', '[]'), true)) { $zustand = 'leer'; }
         }
     }
 
@@ -2833,8 +2834,9 @@ function mo_lauf_datei() { return mo_paths()['datadir'] . '/lauf.json'; }
 function mo_lauf_lesen()
 {
     $d = mo_json_lesen(mo_lauf_datei());
-    $d += array('ts' => 0, 'zaehler' => 0, 'ok' => 0);
-    return array('ts' => (int) $d['ts'], 'zaehler' => (int) $d['zaehler'], 'ok' => (int) $d['ok']);
+    $d += array('ts' => 0, 'zaehler' => 0, 'ok' => 0, 'gut' => array());
+    return array('ts' => (int) $d['ts'], 'zaehler' => (int) $d['zaehler'], 'ok' => (int) $d['ok'],
+                 'gut' => is_array($d['gut']) ? array_map('intval', $d['gut']) : array());
 }
 
 /**
@@ -2843,12 +2845,13 @@ function mo_lauf_lesen()
  * "Wirklich gemessen" heisst: mindestens ein eingerichteter Maeher hat
  * geantwortet. Ein Lauf, bei dem alle schweigen, ist ein Lauf - aber keine
  * Messung, und beides gehoert unterschieden.
+ * $gut: Nummern der Maeher, die geantwortet haben; 'gut' haelt je Maeher die Zeit der letzten Antwort (Healthcheck).
  */
-function mo_lauf_vermerken($ok)
+function mo_lauf_vermerken($ok, array $gut = array())
 {
     $a = mo_lauf_lesen();
     $neu = array('ts' => time(), 'zaehler' => ((int) $a['zaehler'] + 1) % 1000,
-                 'ok' => $ok ? 1 : 0);
+                 'ok' => $ok ? 1 : 0, 'gut' => array_fill_keys($gut, time()) + $a['gut']);
     mo_write_json(mo_lauf_datei(), $neu);
     return $neu;
 }
@@ -3263,11 +3266,11 @@ function mo_pruef_ansage(array $cfg, $offen)
 }
 
 function mo_ann_active($dev = 1) {
-    $f = mo_tmpdir() . '/ann_' . (int) $dev;
+    $f = mo_paths()['tmp'] . '/ann_' . (int) $dev;
     return (is_file($f) && time() - filemtime($f) < 600) ? 1 : 0;
 }
 function mo_ptest_active() {
-    $f = mo_tmpdir() . '/ptest';
+    $f = mo_paths()['tmp'] . '/ptest';
     return (is_file($f) && time() - filemtime($f) < 300) ? 1 : 0;
 }
 
@@ -3702,9 +3705,8 @@ function mo_mqtt_gateway_info() {
     if (!is_file($gj)) { return null; }
     $d = json_decode((string) @file_get_contents($gj), true);
     if (!is_array($d) || !isset($d['Mqtt']) || !is_array($d['Mqtt'])) { return null; }
-    $auto = isset($d['Mqtt']['Gatewayautostart']) ? $d['Mqtt']['Gatewayautostart'] : '';
     return array(
-        'autostart' => in_array((string) $auto, array('1', 'true'), true),
+        'autostart' => gesund_autostart(isset($d['Mqtt']['Gatewayautostart']) ? $d['Mqtt']['Gatewayautostart'] : null),
         'fassung'   => isset($d['Mqtt']['Gatewayversion']) ? (int) $d['Mqtt']['Gatewayversion'] : 0,
     );
 }
@@ -5139,9 +5141,59 @@ function mo_mqtt_hakenliste($dev = 1)
     return $aus;
 }
 
+/** Die Hakenliste aller eingerichteten Maeher in der Form von gesund_haken_abgleich(). */
+function mo_v2_haken_soll()
+{
+    $soll = array();
+    foreach (array_unique(array_merge(array(1), array_keys(mo_mowers()))) as $n) {
+        foreach (mo_mqtt_hakenliste($n) as $z) {
+            $soll[] = array('thema' => $z[0], 'name' => $z[1], 'noncached' => (bool) $z[4]);
+        }
+    }
+    return $soll;
+}
+
+/** Die Fakten fuer den Healthcheck (gesund.php); schreibt nichts, legt auch den Zwischenordner unter /tmp nicht an. */
+function mo_gesund_lage()
+{
+    $p = mo_paths();
+    $cfg = mo_config($zustand, false);
+    $liste = mo_mowers();
+    $lauf = mo_lauf_lesen();
+    $alter = mo_lauf_alter();
+    $start = gesund_laufzeit();
+    $b = array($liste ? gesund_b_alter('LAUF', $alter, 900, 300) : gesund_b_einrichten(mo_t('GESUND.KEIN_MAEHER')));
+    $da = 0; $stumm = array(); $stoerung = array();
+    foreach ($alter >= 0 && $alter <= 900 ? $liste : array() as $n => $m) {
+        $st = gesund_json($p['tmp'] . '/state_' . $n . '.json');
+        $st = ($st === null ? array() : $st) + array('ok' => 0, 'code' => -1, 'grund' => '');
+        if (!empty($st['ok'])) {
+            $da++;
+            if (in_array((int) $st['code'], array(7, 8), true)) { $stoerung[] = $m['name']; }
+            continue;
+        }
+        if ($st['grund'] === 'anmeldung') {
+            $b[] = array(4, sprintf(mo_t('GESUND.ANMELDUNG'), $m['name']));
+            continue;
+        }
+        /* Beim Maehen reisst das WLAN ab: Es zaehlt die letzte Antwort, nicht der letzte Versuch. */
+        $seit = isset($lauf['gut'][$n]) ? time() - $lauf['gut'][$n] : PHP_INT_MAX;
+        if (($start >= 0 ? min($seit, $start) : $seit) <= 3600) { continue; }
+        if (in_array($st['grund'], array('abgewiesen', 'kein_json'), true)) { $b[] = array(4, sprintf(mo_t('GESUND.ANTWORT'), $m['name'])); }
+        else { $stumm[] = $m['name']; }
+    }
+    /* Von November bis Maerz steht ein Maeher ueblicherweise ausgeschaltet im Winterlager. */
+    $winter = in_array((int) date('n'), array(11, 12, 1, 2, 3), true);
+    $b[] = $winter && $stumm ? array(6, sprintf(mo_t('GESUND.WINTER'), gesund_aufzaehlung($stumm))) : gesund_b_stumm($stumm);
+    $b[] = $stoerung ? array(6, sprintf(mo_t('GESUND.STOERUNG'), gesund_aufzaehlung($stoerung))) : null;
+    $mqtt = !empty($cfg['mqtt_enabled']);
+    return array('bereit' => (bool) $liste, 'befunde' => $b,
+        'gut' => gesund_gut('LAUF', $alter, sprintf(mo_t('GESUND.ERREICHBAR'), $da, count($liste))),
+        'mqtt' => $mqtt ? 'udp' : '', 'haken' => $mqtt ? mo_v2_haken_soll() : null);
+}
+
 /**
- * Stehen unter Gateway V2 die Haken? Gelesen wird config/system/subscriptions.json (Subscriptions[].Id je Thema,
- * Noncached; Form wie Spotpreis aWATTar 1.2.38 und Midea2Lox). Rueckgabe array(1|0|2, Klartext): 1 jeder Datenpunkt der
+ * Stehen unter Gateway V2 die Haken? Gelesen wird config/system/subscriptions.json. Rueckgabe array(1|0|2, Klartext): 1 jeder Datenpunkt der
  * Hakenliste (alle eingerichteten Maeher) angehakt, die Noncached-Themen so markiert; 0 es fehlt etwas (genannt);
  * 2 nicht feststellbar (Gateway V1, Fassung oder Datei nicht lesbar).
  */
@@ -5151,41 +5203,18 @@ function mo_mqtt_v2_haken_lage()
     if ($gw === null || (int) $gw['fassung'] === 0) { return array(2, mo_t('TEXT.PRUEF_V2_UNKLAR')); }
     if ((int) $gw['fassung'] < 2) { return array(2, mo_t('TEXT.PRUEF_V2_V1')); }
     $p = mo_paths();
-    $d = json_decode((string) @file_get_contents($p['lbhome'] . '/config/system/subscriptions.json'), true);
-    if (!is_array($d)) { return array(2, mo_t('TEXT.PRUEF_V2_UNKLAR')); }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($d[$s]) && is_array($d[$s])) { $liste = $d[$s]; break; }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) { continue; }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) { $id = $e[$k]; break; }
-        }
-        if ($id === '') { continue; }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-            }
-        }
-        $abo[$id] = $nc;
-    }
-    $soll = mo_mqtt_hakenliste(1);
-    foreach (array_keys(mo_mowers()) as $n) {
-        if ((int) $n > 1) { $soll = array_merge($soll, mo_mqtt_hakenliste($n)); }
-    }
+    $abo = gesund_abos(gesund_json($p['lbhome'] . '/config/system/subscriptions.json'));
+    if ($abo === null) { return array(2, mo_t('TEXT.PRUEF_V2_UNKLAR')); }
+    $soll = mo_v2_haken_soll();
     $fehlt = array();
     $ohne = array();
     $n_nc = 0;
     foreach ($soll as $z) {
-        if ($z[4]) { $n_nc++; }
-        if (!array_key_exists($z[0], $abo)) {
-            $fehlt[] = $z[0];
-        } elseif ($z[4] && !$abo[$z[0]]) {
-            $ohne[] = $z[0];
+        if ($z['noncached']) { $n_nc++; }
+        if (!array_key_exists($z['thema'], $abo)) {
+            $fehlt[] = $z['thema'];
+        } elseif ($z['noncached'] && !$abo[$z['thema']]) {
+            $ohne[] = $z['thema'];
         }
     }
     if (!$fehlt && !$ohne) { return array(1, sprintf(mo_t('TEXT.PRUEF_V2_OK'), count($soll), $n_nc)); }
