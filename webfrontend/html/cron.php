@@ -143,13 +143,7 @@ register_shutdown_function(function () use ($mo_fh) {
 /* Vervollstaendigen: fehlt ein Schluessel, wird er EINMAL geschrieben. Der
  * Dienst muss das koennen, weil er auf einer Anlage laufen kann, deren
  * Oberflaeche seit dem Update niemand geoeffnet hat. */
-$mo_cfg = mo_config();
-$mo_fehlten = mo_cfg_vervollstaendigen($mo_cfg);
-if ($mo_fehlten) {
-    if (mo_config_speichern($mo_cfg)) {
-        mo_log('Konfiguration ergaenzt (Cron): ' . implode(', ', $mo_fehlten));
-    }
-}
+$mo_cfg = mo_dienst_pflege();
 
 /* M7 (Durchgang 01.10.2026): die Abodatei des Gateways folgt dem Praefix -
  * geschrieben wird nur, wenn sie abweicht (mo_abo_datei()). */
@@ -167,10 +161,12 @@ $mo_gut = array();
 
 /* ERST MESSEN. Der zweite Durchgang unten kostet nichts: mo_state()
  * speichert das Ergebnis zwischen - auch das gescheiterte. */
-foreach (mo_mowers() as $n => $m) {
+$mo_liste = mo_mowers();
+foreach ($mo_liste as $n => $m) { $mo_stand[$n] = mo_state($n); }
+foreach ($mo_stand as $n => $st) {
+    if (!mo_noch_da($n, $mo_liste[$n])) { unset($mo_stand[$n]); continue; }
     $mo_anzahl++;
-    $mo_stand[$n] = mo_state($n);
-    if (!empty($mo_stand[$n]['ok'])) { $mo_gemessen = 1; $mo_gut[] = $n; }
+    if (!empty($st['ok'])) { $mo_gemessen = 1; $mo_gut[] = $n; }
 }
 
 /* DANN das Lebenszeichen fortschreiben - und ZWAR VOR dem Senden.
@@ -188,6 +184,7 @@ foreach (mo_mowers() as $n => $m) {
  * genau dann ist es am wichtigsten: es unterscheidet "der Cron laeuft, der
  * Maeher schweigt" von "der Cron laeuft gar nicht mehr". */
 $mo_lauf = mo_lauf_vermerken($mo_gemessen, $mo_gut);
+foreach ($mo_stand as $n => $st) { mo_verlauf_vermerken($n, $st); }
 
 /* DANN senden.
  *
@@ -258,6 +255,8 @@ mo_mqtt_ausgetragen();
  * <praefix>/status/befehle (1 laeuft, 0 aus, -1 gestoert; nie retained). Dieser Lauf haelt cron.lock -
  * befehlsbruecke.sh schliesst geerbte Deskriptoren, der Dienst erbt die Sperre nicht (Brueckenbericht 4 Nr. 3). */
 mo_bruecke_waechter();
+
+foreach ($mo_stand as $n => $st) { mo_zeitplan_pflegen($n, $st); }
 
 echo 'OK;GEMESSEN=' . $mo_gemessen . ';MAEHER=' . $mo_anzahl
    . ';ZAEHLER=' . (int) $mo_lauf['zaehler'] . "\n";

@@ -18,6 +18,47 @@ Die Bausteine der beiden Baustein-Listen aus dem Reiter *Einbindung in Loxone* s
 auf den Seiten „Robonect“ und „Robonect Steuerung“ im [LoxBerry-Plugins Musterprojekt](https://github.com/timanders22/LoxBerry-Plugins-Musterprojekt),
 einer gemeinsamen Projektdatei mit allen Plugin-Seiten und Vorlagen.
 
+## Neu in 1.1.46
+
+**Neu im Reiter „Schaubild“**
+
+- **Letzte 24 Stunden:** eine Zeitleiste je Mäher (mäht, lädt, unterwegs, parkt, Störung, keine Verbindung) mit der Summe der Mähdauer, dazu der Verlauf von Akku und Temperatur. Wo Werte fehlen, bleibt eine Lücke. Der Verlauf liegt nur im Arbeitsspeicher und beginnt nach einem Neustart des LoxBerry neu.
+- **Mähdauer der letzten 7 Tage** als Balken, bei mehreren Mähern gestapelt. Dafür muss „Einsätze und Mähdauer mitzählen“ eingeschaltet sein (ab Werk aus). Dann nennt der Ring „Messer“ ab drei Mähtagen auch, wann der nächste Wechsel etwa fällig ist.
+- **Zeitplan der nächsten 7 Tage:** die im Mäher eingestellten Zeiten, einmal je Stunde gelesen; ein älterer Stand nennt sein Datum. Meldet der Mäher den nächsten Start, steht er auf der Karte und in `?json=1` als `naechster` (Unixzeit, sonst `null`).
+- **Mähauftrag:** Der Mäher mäht ab sofort so viele Minuten, fährt dann zur Ladestation und bleibt dort, bis „Automatik“ kommt. Das geht mit einem Regler im Schaubild (30 bis 240 Minuten, bei höchstens zwei Mähern) und über MQTT mit `<präfix>/befehl/auftrag` (15 bis 480). Der Regler braucht den Haken „Regler im Schaubild dürfen schalten“, der Weg über MQTT die Haken „Befehle über MQTT annehmen“ und „Mäher über MQTT steuern“; alle drei sind ab Werk aus. Wer die beiden MQTT-Haken schon gesetzt hat, kann den Befehl sofort nutzen; in der Vorlage der MQTT-Befehle ist er enthalten. An einem echten Mäher ist er noch nicht erprobt.
+- Reiter *Test*: neue Zeilen zum Verlauf und zum Zeitplan.
+
+**Behoben – Zustand und Befehle**
+
+- **Störung mit Umlaut:** Das Modul schickt seine Fehlertexte in einer älteren Zeichenkodierung. Enthielt der Text einen Umlaut, galt der Mäher als nicht erreichbar, und die Störung wurde weder angezeigt noch gemeldet.
+- **„Zur Ladestation“ ging verloren:** Kam der Befehl innerhalb einer Minute ein zweites Mal und lag „Starten“, „Anhalten“ oder ein Befehl mit unbekanntem Ausgang dazwischen, auch ein langsam beantwortetes „Starten“, meldete das Plugin „angenommen“, schickte ihn aber nicht.
+- **Träge Nebenabfragen:** Antwortete das Modul auf die Fehlerliste oder die Klimawerte zu langsam, galt der Mäher eine Minute lang als nicht erreichbar. Bleiben die Klimawerte zweimal hintereinander aus, fragt das Plugin erst nach zehn Minuten wieder, statt bei jedem Abruf darauf zu warten.
+- **Mäher entfernt oder getauscht:** Der nachrückende Mäher erbte Wartezeiten und Sperren des früheren. Jetzt verfallen sie, wenn unter der Nummer ein anderer Mäher steht.
+- **Kacheln** zeigen einen Strich, wenn ein Wert fehlt, statt „-1 %“ oder „-999 °C“.
+- `?dev=` nimmt keinen angehängten Zeilenumbruch mehr an. `?ptest=1` meldet einen Fehler (HTTP 500, `ERR=SCHREIBFEHLER`), wenn sich der Test nicht auslösen ließ; bisher stand dort OK. `?roh=…` zeigt Kennwörter aus der Antwort des Moduls nur noch als `***`.
+
+**Behoben – Meldungen, Statistik und Einstellungen**
+
+- **SignalBot ohne Loxone-Haken:** Die Haken unter „Meldungen an SignalBot“ wirkten nur, wenn derselbe Anlass auch unter „Meldungen“ gesetzt war. Jetzt gelten sie für sich.
+- **Akku genau 0 %** wird gemeldet.
+- **Mehrere Mäher:** Einsätze, Mähdauer und das Alter des letzten Fehlers gelten jetzt je Mäher; bisher nannte jeder die Summe aller. Bei einem einzelnen Mäher zählen die Zahlen weiter, bei mehreren beginnen sie mit dieser Fassung je Mäher neu. Viele Fehler eines Mähers verdrängen die der anderen nicht mehr aus der Fehlerliste.
+- **Mähdauer bei Verbindungsausfall:** Bricht die Verbindung beim Mähen ab, zählt nur die Zeit bis zum letzten bekannten Mähen; bisher zählte der Ausfall mit.
+- **Ungültige Einträge in den Einstellungen,** etwa nach einer Bearbeitung von Hand: Das Plugin arbeitet mit einem sicheren Wert weiter, sagt das jetzt aber in den Einstellungen, im Reiter *Test* und einmal im Protokoll. Die Datei ändert sich erst, wenn Sie die angezeigten Werte mit einem Haken übernehmen. Ein ungültiger Eintrag der Sprachausgabe schaltet die Ansage aus und steht rot im Reiter *Test*; Sprechtoken und Adresse bleiben erhalten. Als Ausgabeart lässt sich jetzt auch „aus“ wählen.
+- Eine abgewiesene Sperrzeit unter „Meldungen an SignalBot“ bleibt im Formular stehen und ist markiert. Der Reiter *Test* nennt, ob dieser Weg eingerichtet ist und wann zuletzt etwas hinausging.
+- Die Beschriftung von `DAUER` hieß „Dauer des laufenden Einsatzes“; der Mäher meldet dort die Dauer seines aktuellen Zustands, auch beim Laden und Parken. Der Wert ist derselbe.
+- Installation und Aktualisierung brechen ab, bevor sie etwas ändern, wenn der angegebene Ordner keine LoxBerry-Installation ist.
+
+**Behoben – Meldungen nach Neustart, Sperre und Ausfall**
+
+- **Alte Störung nach einem Neustart:** Stand der Mäher schon länger mit „Fehler“ oder „Schleifensignal verloren“, meldete das Plugin dieselbe Störung nach jedem Neustart des LoxBerry noch einmal und trug sie ein zweites Mal in die Fehlerliste ein; auch das Alter des letzten Fehlers begann dabei neu. Es merkt sich jetzt dauerhaft, was es gemeldet hat; der Merker übersteht Neustart und Aktualisierung.
+- **„Akku schwach“ und „Messerwechsel fällig“ zweimal am Tag:** Beide Meldungen kamen nach einem Neustart am selben Tag erneut. Jetzt gilt auch dann höchstens eine am Tag.
+- Eine neue Störung wird wie bisher sofort gemeldet. Zeigt der Mäher zwischendurch nur „Status wird ermittelt“, gilt sie nicht als behoben; bisher kam dieselbe Störung danach noch einmal.
+- Lässt sich der Datenordner nicht beschreiben, etwa weil die Speicherkarte voll ist, kommt jede Meldung trotzdem nur einmal. Bis der Ordner wieder beschreibbar ist, merkt sich das Plugin im Zwischenspeicher, was es gemeldet hat.
+- **Ansagen und SignalBot:** Steht dieselbe Meldung mehrfach in der Warteliste, geht sie nur einmal hinaus. Was während einer laufenden Ansage dazukommt, geht gleich danach hinaus und bleibt nicht liegen. Tritt dieselbe Störung nach einer Entwarnung bald wieder ein und hält an, kommt die zweite Meldung, sobald die eingestellte Sperre („Dieselbe Meldung frühestens wieder nach“) vorbei ist; bisher blieb sie aus. Wird eine Meldung eingeschaltet, während die Störung schon besteht und weder angesagt noch über SignalBot gemeldet ist, kommt sie nach der üblichen Wartezeit einmal; bisher blieb sie aus. Wer die Ansage ausschaltet, während eine Meldung noch auf das Ende der Sperre wartet, bekommt sie über SignalBot, sofern das eingeschaltet ist.
+- **Healthcheck bei voller oder gesperrter Speicherkarte:** Er meldete „Letzter Lauf im Hintergrund vor 60 min“, obwohl der Lauf jede Minute durchging, und verschwieg dabei eine Störung am Mäher. Jetzt nennt er den Datenordner als Grund und zeigt die Störung weiter an.
+- **SignalBot ohne Broker:** Eine Meldung an SignalBot wird bei einem Ausfall des MQTT-Brokers jetzt nachgereicht, sobald er wieder da ist und die Störung noch besteht; das gilt auch für „Akku schwach“ und „Messerwechsel fällig“, nicht aber für „ist fertig“. Bisher ging sie verloren.
+- **Mäher ausgetauscht oder entfernt:** Steht unter einer Nummer ein anderer Mäher, gilt die Störung des früheren nicht mehr als seine. Bisher blieb die erste Störung des neuen stumm, wenn der alte beim Entfernen gestört war. Bekommt ein Mäher eine andere Nummer, weil darüber ein Eintrag entfernt oder eingefügt wurde, geht seine Meldung mit: Sie kommt nicht noch einmal, und eine noch wartende geht nicht verloren; auch ein laufender Einsatz zählt weiter. Ändert sich nur die Adresse, bleibt es derselbe Mäher; maßgeblich ist der Name, auch wenn zwei Mäher ihre Adressen tauschen. Bleiben alle Adressen, wie sie sind, und ändern sich nur Namen, bleiben die Zahlen bei der Adresse. Wer ein Gerät durch ein anderes ersetzt, ändert deshalb auch den Namen.
+
 ## Neu in 1.1.45
 
 - **Neu – Zustand im Healthcheck des LoxBerry:** Das Plugin meldet dem LoxBerry selbst, ob es arbeitet. Geprüft wird: der Lauf im Hintergrund, die Antwort jedes Mähers samt Anmeldung, das MQTT-Gateway und die Haken im Gateway V2. Zu sehen ist das in LoxBerry unter *Healthcheck*.
@@ -1002,15 +1043,18 @@ liefern in beiden Sprachen zeichengleiche Ausgabe ohne eine Meldung.
 
 ## Funktionen
 
-- Status als **Zahl** (parkt, mäht, sucht Ladestation, lädt, Fehler,
-  Schleifensignal verloren, abgeschaltet, schläft) plus Klartext
-- Betriebsart, Akku, Fehlercode und Fehlertext, Betriebsstunden, Laufzeit des
-  aktuellen Einsatzes, Temperatur und Feuchte im Modul, WLAN-Signal
+- Status als **Zahl** (parkt, mäht, sucht Ladestation, lädt, Abschluss, Fehler,
+  Schleifensignal verloren, abgeschaltet, schläft, wird gewartet) plus Klartext
+- Betriebsart, Akku, Fehlercode und Fehlertext, Betriebsstunden, Dauer des
+  aktuellen Zustands, Temperatur und Feuchte im Modul, WLAN-Signal
+- **Schaubild**: Zeitleiste und Verläufe der letzten 24 Stunden, Mähdauer der
+  letzten 7 Tage, Zeitplan der nächsten 7 Tage, Regler für die Befehle (bei mehreren
+  Mähern nur die wichtigsten, zusammen höchstens zwölf)
 - **Messerwechsel-Überwachung**: Intervall in Betriebsstunden, Restlaufzeit,
   Warnung — Quittieren per Knopf oder `?cmd=blade_reset`
 - **Steuerung** über MQTT (Befehlsbrücke: `maeher/befehl/starten`, `anhalten`, `automatik`, `heim`,
-  `feierabend`, `handbetrieb`, `messer_gewechselt`) oder für bestehende Anlagen per einfachem GET:
-  `auto`, `man`, `home`, `eod`, `start`, `stop`
+  `feierabend`, `handbetrieb`, `auftrag` mit Minuten, `messer_gewechselt`) oder für bestehende Anlagen per
+  einfachem GET: `auto`, `man`, `home`, `eod`, `start`, `stop`, `job`
 - **Meldungen** als Ansage (TTS) und/oder Push: Störung, Schleifensignal
   verloren, Mähen beendet, Messerwechsel fällig, Akku unter 20 %. Die Ansage
   geht an den Loxone Music Server, Audioserver4Home/MS4H, eine eigene
@@ -1032,8 +1076,8 @@ liefern in beiden Sprachen zeichengleiche Ausgabe ohne eine Meldung.
   Protokoll nennen HTTP-Code und `GRUND`; vom Ansagetext steht nur die Länge im
   Protokoll
 - Bis zu **neun Mäher**, MQTT, JSON, Protokoll (Passwörter werden maskiert)
-- Reiter: Einstellungen, Einbindung in Loxone (mit zwei Baustein-Listen, Bildern und
-  Schritt-für-Schritt-Anleitung aus dem LoxBerry-Plugins Musterprojekt), Test, Protokoll
+- Reiter: Einstellungen, Schaubild, MQTT, Einbindung in Loxone (mit zwei Baustein-Listen, Bildern
+  und Schritt-für-Schritt-Anleitung aus dem LoxBerry-Plugins Musterprojekt), Test, Logdateien
 
 ## Endpunkte
 
@@ -1046,7 +1090,8 @@ liefern in beiden Sprachen zeichengleiche Ausgabe ohne eine Meldung.
 | `/plugins/robonect/mower.php?debug=1&token=…` | Klartext-Übersicht **(Token nötig ab 1.1.4)** |
 | `/plugins/robonect/mower.php?selftest=1&token=…` | prüft nur das Token, löst nichts aus |
 | `/plugins/robonect/mower.php?roh=status&token=…` | rohe Antwort des Moduls (Weißliste, nur lesende Befehle) |
-| `/plugins/robonect/mower.php?cmd=auto&token=…` | Automatik (auch `man`, `home`, `eod`, `start`, `stop`, `job`) |
+| `/plugins/robonect/mower.php?cmd=auto&token=…` | Automatik (auch `man`, `home`, `eod`, `start`, `stop`) |
+| `/plugins/robonect/mower.php?cmd=job&p=duration%3D60%26after%3D1&token=…` | Mähauftrag: 60 Minuten ab sofort, danach zur Ladestation. `p` nimmt `start`, `end`, `duration` und `after` des Moduls |
 | `/plugins/robonect/mower.php?cmd=blade_reset&token=…` | Messerwechsel quittieren |
 | `/plugins/robonect/mower.php?cmd=start&probe=1&token=…` | Trockenlauf: sagt, was gesendet würde |
 | `/plugins/robonect/mower.php?ptest=1&token=…` | Test-Pushnachricht auslösen **(Token nötig ab 1.0.12)** |
@@ -1093,10 +1138,10 @@ hinter dem MQTT-Gateway —, stellt sie so ein:
 | `CODE` | `code` | -1 | 99 | | -1 (über MQTT flüchtig) |
 | `MODUS` | `modus` | -1 | 99 | | -1 (über MQTT: letzter Messwert bleibt) |
 | `BATT` | `batterie` | -1 | 100 | % | -1 |
-| `MAEHT`, `LAEDT`, `MESSERWARN`, `TIMER` | `maeht`, `laedt`, `messer_warn`, `timer` | 0 | 1 | | 0 (über MQTT: letzter Messwert bleibt) |
+| `MAEHT`, `LAEDT`, `MESSERWARN`, `TIMER` | `maeht`, `laedt`, `messer_warn`, `timer` | -1 | 1 | | -1 (über MQTT: letzter Messwert bleibt) |
 | `FEHLER` | `fehler` | 0 | 10000 | | 0 (über MQTT: letzter Messwert bleibt) |
-| `STUNDEN` | `stunden` | 0 | 100000 | h | 0 |
-| `DAUER` | `dauer` | 0 | 10000 | min | 0 |
+| `STUNDEN` | `stunden` | -1 | 100000 | h | -1 |
+| `DAUER` | `dauer` | -1 | 10000 | min | -1 |
 | `MESSER` | `messer_rest` | -1 | 10000 | h | -1 |
 | **`TEMP`** | **`temperatur`** | **-999** | 80 | °C | **-999** |
 | `FEUCHTE` | `feuchte` | -1 | 100 | % | -1 |
@@ -1105,8 +1150,8 @@ hinter dem MQTT-Gateway —, stellt sie so ein:
 | `TS` | `ts` | 0 | 2000000000 | s | — |
 | `ZAEHLER` | `zaehler` | 0 | 999 | | — |
 | `FEHLERALTER` | `fehleralter` | -1 | 100000 | h | -1 (kein Fehler bekannt) |
-| `EINSHEUTE` / `MINHEUTE` | `einsheute` / `minheute` | 0 | 99 / 10000 | — / min | — |
-| `EINSWOCHE` / `MINWOCHE` | `einswoche` / `minwoche` | 0 | 999 / 100000 | — / min | — |
+| `EINSHEUTE` / `MINHEUTE` | `einsheute` / `minheute` | -1 | 99 / 10000 | — / min | -1 (Statistik aus) |
+| `EINSWOCHE` / `MINWOCHE` | `einswoche` / `minwoche` | -1 | 999 / 100000 | — / min | -1 (Statistik aus) |
 
 Antwortet der Mäher nicht, gehen über MQTT nur `ok` (0), `status` und `code`
 mit −1 (flüchtig) hinaus, dazu die Werte, die nicht vom Mäher stammen
@@ -1115,8 +1160,8 @@ zuletzt gemessenen Wert — in Loxone gilt ein Zustand nur zusammen mit `ok`.
 Liefert ein erfolgreicher Abruf ein Feld nicht, geht der davon abhängige
 Zustand über MQTT als `-` hinaus (HTTP behält die Zahl der Tabelle).
 
-Die letzten beiden Zeilen gibt es nur bei eingeschalteter Einsatzstatistik. Die
-Zahlen stehen im Plugin an einer Stelle (`mo_felder()` in `mower_lib.php`); die
+Die letzten beiden Zeilen tragen nur bei eingeschalteter Einsatzstatistik Zahlen,
+sonst -1. Die Zahlen der Tabelle stehen im Plugin an einer Stelle (`mo_felder()` in `mower_lib.php`); die
 Importvorlage und die Beschriftungen im Reiter *Einbindung in Loxone* kommen aus derselben.
 
 ### Der Datenordner und die Zweitschrift

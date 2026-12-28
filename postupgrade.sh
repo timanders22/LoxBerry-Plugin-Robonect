@@ -6,6 +6,9 @@ UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
 
 ARGV1=$1; ARGV3=$3; ARGV5=$5; ARGV6=$6
 PFOLDER="${ARGV3:-robonect}"
+case "$PFOLDER" in
+    ''|.|..|*/*) echo "<FAIL> Unbrauchbarer Ordnername '$PFOLDER' - nichts angefasst."; exit 1 ;;
+esac
 # ------------------------------------------------------------------
 # Die Wurzel: GELESEN, nicht geraten (Nachlese 25.09.2026).
 # ------------------------------------------------------------------
@@ -34,16 +37,17 @@ mo_wurzel_suchen() {
 BASE="${ARGV5:-}"
 if [ -z "$BASE" ] || [ ! -d "$BASE" ]; then
     if [ -n "${LBHOMEDIR:-}" ] && [ -d "$LBHOMEDIR/config/plugins" ] \
-       && [ -d "$LBHOMEDIR/data/plugins" ]; then
+       && [ -d "$LBHOMEDIR/data/plugins" ] && [ -f "$LBHOMEDIR/config/system/general.json" ]; then
         BASE="$LBHOMEDIR"
     else
         BASE=$(mo_wurzel_suchen) || BASE=""
     fi
 fi
-if [ -z "$BASE" ] || [ ! -d "$BASE/config/plugins" ] || [ ! -d "$BASE/data/plugins" ]; then
+if [ -z "$BASE" ] || [ ! -d "$BASE/config/plugins" ] || [ ! -d "$BASE/data/plugins" ] \
+   || [ ! -f "$BASE/config/system/general.json" ]; then
     echo "<WARNING> Das Wurzelverzeichnis des LoxBerry liess sich nicht bestimmen: weder"
     echo "<WARNING> das fuenfte Argument noch \$LBHOMEDIR noch der eigene Ablageort fuehrten"
-    echo "<WARNING> auf einen Ordner mit config/plugins und data/plugins."
+    echo "<WARNING> auf einen Ordner mit config/plugins, data/plugins und config/system/general.json."
     echo "<WARNING> Es wurde nichts angelegt, gesichert oder zurueckgespielt."
     exit 1
 fi
@@ -263,6 +267,11 @@ done
 [ -n "$MO_ERSETZT_D" ] && echo "<INFO> Dabei ersetzt, was der Minutentakt waehrend der Installation neu angelegt hatte:$MO_ERSETZT_D"
 
 mo_zweitschrift_holen
+
+# Die Merker der Ansage liegen im Datenordner; /tmp ueberlebt keinen Neustart.
+for F in "/tmp/$PFOLDER"/ansage_regeln.json "/tmp/$PFOLDER"/*_letzte.json; do
+    if [ -f "$F" ] && [ ! -e "$BASE/data/plugins/$PFOLDER/${F##*/}" ]; then mv "$F" "$BASE/data/plugins/$PFOLDER/" 2>/dev/null; fi
+done
 
 # ---------- Gruppe 2 / MQTT (1.1.24): die Befehlsbruecke wieder starten ----------
 # Erst die Upgrade-Marke weg (sonst lehnt befehlsbruecke.sh den Start ab; die trap raeumt sie sonst erst am Ende

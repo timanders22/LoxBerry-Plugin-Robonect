@@ -107,7 +107,7 @@ function mo_cfg_ro() { $mo_z = null; return mo_config($mo_z, false); }
 $dev = 1;
 if (isset($_GET['dev'])) {
     $mo_dev_roh = is_string($_GET['dev']) ? $_GET['dev'] : '';
-    if (preg_match('/^[0-9]{1,2}$/', $mo_dev_roh) !== 1
+    if (preg_match('/^[0-9]{1,2}\z/', $mo_dev_roh) !== 1
         || (int) $mo_dev_roh < 1 || (int) $mo_dev_roh > mo_max_maeher()) {
         http_response_code(400);
         header('Content-Type: text/plain; charset=utf-8');
@@ -286,7 +286,7 @@ if (isset($_GET['roh'])) {
         exit;
     }
     header('Content-Type: application/json; charset=utf-8');
-    echo json_encode($j, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+    echo json_encode(mo_ohne_kennwort($j), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
     exit;
 }
 
@@ -377,7 +377,7 @@ if (isset($_GET['cmd'])) {
      * (die Meldung des Moduls ist fremder Text). */
     $mo_felder = '';
     foreach ($mo_zusatz as $mo_k => $mo_v) {
-        if (preg_match('/^[A-Z_]{1,20}$/', (string) $mo_k) === 1) {
+        if (preg_match('/^[A-Z_]{1,20}\z/', (string) $mo_k) === 1) {
             $mo_felder .= ';' . $mo_k . '=' . preg_replace('/[^A-Za-z0-9_\-]/', '', (string) $mo_v);
         }
     }
@@ -403,7 +403,12 @@ if (isset($_GET['ptest'])) {
         echo "PTEST;OK=0;ERR=TOKEN\n";
         exit;
     }
-    @file_put_contents(mo_tmpdir() . '/ptest', '1');
+    if (@file_put_contents(mo_tmpdir() . '/ptest', '1') === false) {
+        mo_log('Test-Pushnachricht: der Merker liess sich nicht schreiben (' . mo_tmpdir() . '/ptest)');
+        http_response_code(500);
+        echo "PTEST;OK=0;ERR=SCHREIBFEHLER\n";
+        exit;
+    }
     mo_log('Test-Pushnachricht angefordert (PTEST=1 fuer 5 Minuten)');
     /* Sofort melden, statt bis zu einer Minute auf den Cron zu warten.
      * Ueber HTTP holt sich der Miniserver den Merker beim naechsten Abruf;
@@ -443,11 +448,11 @@ if (isset($_GET['debug'])) {
        . '  Batterie: ' . $st['batterie'] . "%\n";
     if ($st['grund'] !== '') { echo 'Grund: ' . $st['grund'] . ' - ' . $st['grundtext'] . "\n"; }
     if ($st['fehler']) { echo 'FEHLER ' . $st['fehler'] . ': ' . $st['fehlertext'] . "\n"; }
-    echo 'Betriebsstunden: ' . $st['stunden'] . ' h  aktuelle Laufzeit: ' . $st['dauer'] . " min\n";
+    echo 'Betriebsstunden: ' . $st['stunden'] . ' h  Dauer des aktuellen Zustands: ' . $st['dauer'] . " min\n";
     /* Intervall und Nullpunkt gelten seit 1.1.4 je Maeher; hier stand bis
      * dahin der globale Wert und damit fuer jeden Maeher ausser dem zuletzt
      * quittierten eine Zahl, die nicht galt. */
-    echo 'Messer: noch ' . $st['messer_rest'] . ' h bis zum Wechsel (Intervall '
+    echo 'Messer: ' . ((int) $st['stunden'] < 0 ? 'nicht bekannt' : 'noch ' . $st['messer_rest'] . ' h bis zum Wechsel') . ' (Intervall '
        . ($m ? (int) $m['blade_hours'] : (int) $mo_lauf_cfg['blade_hours'])
        . ' h, Nullpunkt bei ' . ($m ? (int) $m['blade_base'] : (int) $mo_lauf_cfg['blade_base'])
        . ' h' . ($m && empty($m['blade_eigen']) ? ', geerbt aus der Vorgabe' : '') . ")\n";
@@ -455,7 +460,7 @@ if (isset($_GET['debug'])) {
     echo 'Letzter Cron-Lauf: ' . ($lauf['ts'] > 0 ? date('d.m.Y H:i:s', (int) $lauf['ts'])
         . ' (vor ' . mo_lauf_alter() . ' s), Zaehler ' . (int) $lauf['zaehler']
         . ', gemessen=' . (int) $lauf['ok'] : 'noch keiner') . "\n";
-    echo 'Letzter Fehler: ' . (mo_fehler_alter_h() >= 0 ? 'vor ' . mo_fehler_alter_h() . ' h' : 'keiner bekannt') . "\n\n";
+    echo 'Letzter Fehler: ' . (mo_fehler_alter_h($dev) >= 0 ? 'vor ' . mo_fehler_alter_h($dev) . ' h' : 'keiner bekannt') . "\n\n";
 }
 
 echo mo_zeile($dev, $st) . "\n";

@@ -198,7 +198,7 @@ $mw_reiter = array(
     'tab-log'      => mo_t('REITER.LOG'),
 );
 $mw_muster = '/^(' . implode('|', array_map(
-    'preg_quote', array_keys($mw_reiter))) . ')$/';
+    'preg_quote', array_keys($mw_reiter))) . ')\z/';
 $mw_wunsch = isset($_POST['activetab']) ? (string) $_POST['activetab']
     : (isset($_GET['form']) ? 'tab-' . (string) $_GET['form'] : '');
 $mw_tab = preg_match($mw_muster, $mw_wunsch) ? $mw_wunsch : 'tab-settings';
@@ -230,7 +230,7 @@ function mw_eingaben_sammeln($formular, array $falsch)
         : array_merge(array('cache_sec', 'blade_hours', 'blade_base', 'stat_ein', 'notify_audio', 'notify_push',
                 'n_fehler', 'n_fertig', 'n_messer', 'n_akku'),
                 ansage_x2_felder(mo_ansage_opt()),     // Nr. 36 b, Stufe 2: ohne die Sprechtoken
-                ansage_regeln_x2_felder(), array('ansage_tafel_ein', 'ansage_tafel_namen', 'ansage_homepod_ein', 'ansage_homepod_geraet'));     // 1.1.31: Nachtruhe, Tafel und HomePod; ohne Eintrag zeigte mw_wert() leer, mw_haken() aus
+                meld_feldnamen(mo_meld_anlaesse()), ansage_regeln_x2_felder(), array('ansage_tafel_ein', 'ansage_tafel_namen', 'ansage_homepod_ein', 'ansage_homepod_geraet'));     // 1.1.31: Nachtruhe, Tafel und HomePod; ohne Eintrag zeigte mw_wert() leer, mw_haken() aus
     $werte = array();
     foreach ($namen as $n) {
         if (isset($_POST[$n]) && is_string($_POST[$n])) { $werte[$n] = substr($_POST[$n], 0, 600); }
@@ -257,6 +257,20 @@ function mw_post_zelle($name, $i)
     return is_string($_POST[$name][$i]) ? $_POST[$name][$i] : null;
 }
 
+/** Steht in jeder Maeherzeile, was die Seite angezeigt hat (kein Loeschhaken, kein Kennwort)? Dann ist ein beanstandeter
+ *  Dateiwert keine Eingabe und haelt das Speichern nicht auf. */
+function mw_maeher_unveraendert(array $zeilen)
+{
+    for ($i = 0; $i < mo_max_maeher(); $i++) {
+        $z = isset($zeilen[$i]) && is_array($zeilen[$i]) ? $zeilen[$i] : array();
+        if (mw_post_zelle('m_del', $i) !== '' || mw_post_zelle('m_pass', $i) !== '') { return false; }
+        foreach (array('m_name' => 'name', 'm_ip' => 'ip', 'm_user' => 'user', 'm_bhours' => 'blade_hours', 'm_bbase' => 'blade_base') as $f => $k) {
+            if (mw_post_zelle($f, $i) !== (isset($z[$k]) && is_scalar($z[$k]) ? (string) $z[$k] : '')) { return false; }
+        }
+    }
+    return true;
+}
+
 /* --- Schaubild (schaubild.php, schaubild_linie.php) --- */
 $mw_sb = require __DIR__ . '/schaubild_linie.php';
 $mw_sb_felder = mo_fmt_feld() . '<input data-role="none" type="hidden" name="activetab" value="tab-schaubild">';
@@ -272,7 +286,7 @@ if ($mw_ist_post && isset($_POST['action']) && $_POST['action'] === 'schaubild')
  * abgewiesen, nicht auf 1 gebogen. */
 if ($mw_ist_post && (isset($_POST['vorlage']) || isset($_POST['vorlage_vo']))) {
     $mw_vd = (isset($_POST['vorlage_dev']) && is_string($_POST['vorlage_dev'])) ? trim($_POST['vorlage_dev']) : '1';
-    if (preg_match('/^[1-9]$/', $mw_vd) === 1 && (int) $mw_vd <= max(1, count(mo_mowers()))) {
+    if (preg_match('/^[1-9]\z/', $mw_vd) === 1 && (int) $mw_vd <= max(1, count(mo_mowers()))) {
         list($mw_vname, $mw_vinhalt) = isset($_POST['vorlage_vo']) ? mo_vo_vorlage((int) $mw_vd) : mo_vorlage((int) $mw_vd);
         while (ob_get_level() > 0) { @ob_end_clean(); }
         header('Content-Type: application/x-download');
@@ -345,7 +359,7 @@ if ($mw_ist_post && isset($_POST['mo_zurueck'])) {
         foreach ($mw_m['fehler'] as $mw_x) { $mw_fehler[] = $mw_x; }
     } else {
         $mw_b = mo_sicherung_beschreibung();
-        $mw_b['speichern'] = function ($neu) { return mo_config_speichern($neu); };
+        $mw_b['speichern'] = function ($neu) { return mo_config_speichern($neu, false); };
         $mw_b['zweitschrift'] = function () { $p = mo_paths(); return array($p['config'], $p['backup']); };
         $mw_b['nachziehen'] = function ($neu, $jetzt, $r) use (&$mw_cfg, &$mw_fmt, &$mw_warn, &$mw_fehler) {
             $mw_cfg = mo_config();
@@ -364,6 +378,32 @@ if ($mw_ist_post && isset($_POST['mo_zurueck'])) {
     $mw_tab = 'tab-settings';
 }
 
+/* --- Lade-Beanstandungen: angezeigte Werte uebernehmen (Regeln/05) - nur mit Haken, geschrieben ohne "Dateiwert behalten". --- */
+if ($mw_ist_post && sicherung_lade_eingang($_POST) !== '') {
+    $mw_lb = mo_lade_b(false);
+    if (sicherung_lade_eingang($_POST) !== 'ja') {
+        $mw_fehler[] = mw_e(sicherung_t('K_LADE_HAKEN_FEHLT', $mw_lb));
+    } else {
+        $mw_laded = mo_lade_roh();
+        $mw_un = array();
+        $mw_lgleich = array();
+        if ($mw_laded !== null) {
+            list($mw_lneu, $mw_un, $mw_lgleich) = mo_lade_uebernehmen($mw_laded);
+            if ($mw_un && !mo_config_speichern($mw_lneu, false)) {
+                $mw_fehler[] = mw_e(sicherung_t('K_SCHREIBFEHLER', $mw_lb));
+                $mw_un = array();
+            }
+        }
+        if ($mw_lgleich) { $mw_warn[] = sprintf(mw_e(mo_t('TEXT.LADE_GLEICH')), mw_e(implode(', ', $mw_lgleich))); }
+        if ($mw_un) {
+            $mw_cfg = mo_config();
+            $mw_fmt = mo_formtoken();
+            mo_log('Lade-Beanstandungen: angezeigte Werte uebernommen: ' . implode(', ', array_map('sicherung_name', $mw_un)));
+            $mw_ok[] = sprintf(mw_e(sicherung_t('K_LADE_UEBERNOMMEN', $mw_lb)), mw_e(implode(', ', $mw_un)));
+        }
+    }
+}
+
 if ($mw_ist_post && isset($_POST['clearlog'])) {
     if (!is_dir(dirname($mw_logfile))) { @mkdir(dirname($mw_logfile), 0775, true); }   // A18
     if (@file_put_contents($mw_logfile, '[' . date('Y-m-d H:i:s') . "] Protokoll geleert (Admin-Oberflaeche)\n") === false) {
@@ -380,7 +420,7 @@ if ($mw_ist_post && isset($_POST['clearlog'])) {
  * den Schritt. Eine unzulaessige Nummer wird abgewiesen, nicht geklemmt. */
 if ($mw_ist_post && isset($_POST['bladereset'])) {
     $mw_br = is_string($_POST['bladereset']) ? trim($_POST['bladereset']) : '';
-    if (preg_match('/^[1-9]$/', $mw_br) !== 1) {
+    if (preg_match('/^[1-9]\z/', $mw_br) !== 1) {
         $mw_fehler[] = sprintf(mo_t('TEXT.MESSER_NICHT_EINGERICHTET'), htmlspecialchars(mo_kuerzen($mw_br, 10), ENT_QUOTES, 'UTF-8'));
     } else {
         $mw_bgrund = '';
@@ -533,7 +573,10 @@ if ($mw_ist_post && isset($_POST['save']) && !isset($_POST['meld_test'])) {     
      * Geloescht wird ueber den Haken, NIE durch Leeren eines Feldes. */
     $mw_alt  = is_array($mw_cfg['mowers']) ? array_values($mw_cfg['mowers']) : array();
     $mw_liste = array();
-    for ($mw_i = 0; $mw_i < mo_max_maeher(); $mw_i++) {
+    $mw_zeigt = array_values(mo_lade_verwendet($mw_cfg)['mowers']);
+    $mw_bleibt = array();     // Zeile in $mw_liste => nicht geaenderte Felder, deren Dateiwert beim Laden ersetzt ist
+    $mw_gleich = mw_maeher_unveraendert($mw_zeigt);
+    for ($mw_i = 0; $mw_i < mo_max_maeher() && !$mw_gleich; $mw_i++) {
         if (mw_post_zelle('m_del', $mw_i) !== '' && isset($mw_alt[$mw_i])) { continue; }
         $mw_z = array();
         foreach (array('m_name' => 'name', 'm_ip' => 'ip', 'm_user' => 'user', 'm_pass' => 'pass',
@@ -567,14 +610,16 @@ if ($mw_ist_post && isset($_POST['save']) && !isset($_POST['meld_test'])) {     
         /* Messerwechsel je Maeher (1.1.4): ein LEERES Feld heisst "die Vorgabe
          * gilt" und wird nicht als 0 uebernommen. */
         foreach (array('blade_hours', 'blade_base') as $mw_k) {
+            if (isset($mw_alt[$mw_i][$mw_k], $mw_zeigt[$mw_i][$mw_k]) && $mw_z[$mw_k] === (string) $mw_zeigt[$mw_i][$mw_k]
+                && !sicherung_lade_gleich($mw_alt[$mw_i][$mw_k], $mw_zeigt[$mw_i][$mw_k])) { $mw_bleibt[count($mw_liste)][$mw_k] = $mw_alt[$mw_i][$mw_k]; }
             if (is_string($mw_z[$mw_k]) && trim($mw_z[$mw_k]) === '') { unset($mw_z[$mw_k]); }
         }
         $mw_z['_zeile'] = $mw_i;
         $mw_liste[] = $mw_z;
     }
     /* U5: alle Beanstandungen sammeln, nicht die erste melden. */
-    list($mw_wert, $mw_l) = mo_wert_pruefen('mowers', $mw_liste);
-    if ($mw_l) { $mw_mangel = array_merge($mw_mangel, $mw_l); } else { $mw_neu['mowers'] = $mw_wert; }
+    list($mw_wert, $mw_l) = $mw_gleich ? array($mw_cfg['mowers'], array()) : mo_wert_pruefen('mowers', $mw_liste);
+    if ($mw_l) { $mw_mangel = array_merge($mw_mangel, $mw_l); } else { $mw_neu['mowers'] = $mw_bleibt ? array_replace_recursive($mw_wert, $mw_bleibt) : $mw_wert; }
 
     foreach (array('cache_sec', 'blade_hours', 'blade_base') as $mw_k) {
         list($mw_wert, $mw_l) = mo_wert_pruefen($mw_k, isset($_POST[$mw_k]) ? $_POST[$mw_k] : '');
@@ -598,7 +643,7 @@ if ($mw_ist_post && isset($_POST['save']) && !isset($_POST['meld_test'])) {     
     $mw_tmangel = array();
     $mw_tbean = array();
     $mw_thinw = array();     // Welle Mehrfach-Ziele (Sprachmodul 1.2.1): Hinweise des Moduls, die das Speichern nicht verhindern
-    $mw_tts_neu = ansage_formular_lesen($_POST, mo_tts(), $mw_tmangel, $mw_tbean,
+    $mw_tts_neu = ansage_formular_lesen($_POST, $mw_cfg['tts'], $mw_tmangel, $mw_tbean,
         mo_ansage_opt() + array('ziele' => mo_mit_zielen(), 'token_vor_ort' => true, 'aus_gewinnt' => true), mo_ansage_k(), $mw_thinw);
     list($mw_neu['ansage_regeln']) = ansage_regeln_formular($_POST, mo_ansage_regeln(), array(), $mw_tmangel, $mw_tbean, mo_ansage_k());     // S2: Wann gesprochen wird (Stamm)
     // 1.1.41: der Block 'Meldungen an SignalBot' (eine Beanstandung haelt das Speichern an, mit eigenem Namen)
@@ -851,6 +896,11 @@ $mw_host = mw_e(isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : '<loxberr
 </ul></div>
 <?php } ?>
 
+<?php /* Lade-Beanstandungen (Regeln/05): gelber Kasten, einmal je Aenderung ins Protokoll. */
+$mw_lade = mo_lade_beanstandungen($mw_cfg);
+mo_lade_melden($mw_lade);
+echo sicherung_lade_kasten(mo_lade_b(true), $mw_lade, mo_fmt_feld() . '<input data-role="none" type="hidden" name="activetab" value="' . mw_e($mw_tab) . '">'); ?>
+
 <?php if (!$mw_list) { ?>
 <div class="sm-alert sm-info"><b><?php echo mw_e(mo_t('TEXT.NOCH_KEIN_MHER_EINGERICHTET')); ?></b> <?php echo mw_e(mo_t('TEXT.BITTE_UNTEN_ADRESSE_BENUTZER_UND_P')); ?></div>
 <?php } ?>
@@ -884,12 +934,12 @@ $mw_kalt = $mw_lauf['ts'] > 0 ? time() - (int) $mw_lauf['ts'] : -1; ?>
 <?php if ($mw_s['ok']) { ?>
 <div class="sm-kacheln">
   <div class="sm-kachel"><b><?php echo mw_e($mw_s['text']); ?></b><?php echo mw_e(mo_t('TEXT.K_ZUSTAND')); ?></div>
-  <div class="sm-kachel"><b><?php echo (int) $mw_s['batterie']; ?>&nbsp;%</b><?php echo mw_e(mo_t('TEXT.K_AKKU')); ?></div>
+  <div class="sm-kachel"><b><?php echo $mw_s['batterie'] >= 0 ? (int) $mw_s['batterie'] . '&nbsp;%' : '&ndash;'; ?></b><?php echo mw_e(mo_t('TEXT.K_AKKU')); ?></div>
   <div class="sm-kachel"><b><?php echo mw_e($mw_s['modus_text']); ?></b><?php echo mw_e(mo_t('TEXT.K_MODUS')); ?></div>
   <div class="sm-kachel"><b><?php echo $mw_s['stunden'] >= 0 ? (int) $mw_s['stunden'] . '&nbsp;h' : '&ndash;'; ?></b><?php echo mw_e(mo_t('TEXT.K_STUNDEN')); ?></div>
   <div class="sm-kachel"><b><?php echo $mw_s['messer_rest'] >= 0 ? (int) $mw_s['messer_rest'] . '&nbsp;h' : '&ndash;'; ?></b><?php echo mw_e(mo_t('TEXT.K_MESSER')); ?></div>
-  <div class="sm-kachel"><b><?php echo mw_e($mw_s['temperatur']); ?>&nbsp;&deg;C</b><?php echo mw_e(mo_t('TEXT.K_TEMP')); ?></div>
-  <div class="sm-kachel"><b><?php echo (int) $mw_s['wlan']; ?>&nbsp;dBm</b><?php echo mw_e(mo_t('TEXT.K_WLAN')); ?></div>
+  <div class="sm-kachel"><b><?php echo $mw_s['temperatur'] > -999 ? mw_e($mw_s['temperatur']) . '&nbsp;&deg;C' : '&ndash;'; ?></b><?php echo mw_e(mo_t('TEXT.K_TEMP')); ?></div>
+  <div class="sm-kachel"><b><?php echo $mw_s['wlan'] > -999 ? (int) $mw_s['wlan'] . '&nbsp;dBm' : '&ndash;'; ?></b><?php echo mw_e(mo_t('TEXT.K_WLAN')); ?></div>
 </div>
 <?php if ($mw_s['fehler']) { ?>
 <div class="sm-warnung"><b><?php echo sprintf(mw_e(mo_t('TEXT.K_FEHLER')), (int) $mw_s['fehler']); ?></b> <?php echo mw_e($mw_s['fehlertext']); ?></div>
@@ -933,12 +983,12 @@ $mw_kalt = $mw_lauf['ts'] > 0 ? time() - (int) $mw_lauf['ts'] : -1; ?>
 <?php
 /* Vorhandene Zeilen plus EINE leere zum Anlegen - hoechstens mo_max_maeher().
    Der Index steht ausgeschrieben, siehe die Begruendung am Speicher-Handler. */
-$mw_zeilen = is_array($mw_cfg['mowers']) ? array_values($mw_cfg['mowers']) : array();
+$mw_zeilen = array_values(mo_lade_verwendet($mw_cfg)['mowers']);     // wie im Betrieb, siehe mw_maeher_unveraendert()
 $mw_anz = min(mo_max_maeher(), count($mw_zeilen) + 1);
 /* X-2: nach einer Beanstandung so viele Zeilen, wie eingetippt wurden. */
 if (mw_x2('einst')) {
     foreach (array_keys($mw_eingaben['werte']) as $mw_ek) {
-        if (preg_match('/^m_[a-z]+\[([0-9])\]$/', (string) $mw_ek, $mw_em)) {
+        if (preg_match('/^m_[a-z]+\[([0-9])\]\z/', (string) $mw_ek, $mw_em)) {
             $mw_anz = max($mw_anz, min(mo_max_maeher(), (int) $mw_em[1] + 1));
         }
     }
@@ -1045,7 +1095,10 @@ echo ansage_regeln_html(mo_ansage_regeln(), array(), array(), array(
     'm' => function ($n) { return mw_falsch($n); },
     'c' => function ($n, $g) { return mw_haken('einst', $n, $g); },
     'token_vor_ort' => true), mo_ansage_k()); ?>
-<?= mo_meld_form_html($mw_cfg) ?>
+<?= mo_meld_form_html($mw_cfg, array(
+    'w' => function ($n, $g) { return mw_wert('einst', $n, $g); },
+    'm' => function ($n) { return mw_falsch($n); },
+    'c' => function ($n, $g) { return mw_haken('einst', $n, $g); })) ?>
 
 <div class="sm-legende">
 <span><i class="sm-punkt sm-b-lesen"></i> <?php echo mw_e(mo_t('LEGENDE.LESEN')); ?></span>
@@ -1316,6 +1369,7 @@ $mw_bliste = mo_befehle_liste(); ?>
 <?php } ?>
 </table></div>
 <div class="sm-hilfe"><?php echo mw_e(mo_t('BEFEHL.T_QUITTUNG')); ?>: <span class="sm-mono"><?php echo mw_e($mw_gpraefix); ?>/befehl/…/quittung</span> – <?php echo mw_e(mo_t('BEFEHL.Q_AUSGEFUEHRT')); ?></div>
+<div class="sm-hilfe"><?php echo mw_e(mo_t('BEFEHL.H_AUFTRAG')); ?></div>
 <div class="sm-hilfe"><?php echo mw_e(mo_t('TEXT.EB_S5_ANTWORT')); ?></div>
 <div class="sm-hilfe"><?php echo sprintf(mo_t('TEXT.EB_S5_MEHR'), '<span class="sm-mono">' . mw_e($mw_gpraefix) . '/befehl/&lt;n&gt;/&lt;…&gt;</span>'); ?></div>
 <div class="sm-knopfreihe">
@@ -1727,7 +1781,7 @@ if (mo_mit_zielen()) { echo ansage_testknoepfe_html(mo_tts(), mo_ansage_k(), arr
 <div class="sm-breit">
 <table class="sm-tbl">
 <tr><th style="width:150px;"><?php echo mw_e(mo_t('TEXT.ZEITPUNKT')); ?></th><th style="width:24%;"><?php echo mw_e(mo_t('TEXT.NAME')); ?></th><th style="width:70px;">Code</th><th><?php echo mw_e(mo_t('TEXT.BEDEUTUNG')); ?></th></tr>
-<?php foreach (array_reverse($mw_fehlerliste) as $mw_fe) { ?>
+<?php foreach (array_reverse($mw_fehlerliste) as $mw_fe) { $mw_fe = array_filter((array) $mw_fe, 'is_scalar') + array('ts' => 0, 'name' => '', 'code' => 0, 'text' => ''); ?>
 <tr><td><?php echo mw_e(date('d.m.Y H:i', (int) $mw_fe['ts'])); ?></td><td><?php echo mw_e($mw_fe['name']); ?></td><td><?php echo (int) $mw_fe['code']; ?></td><td><?php echo mw_e($mw_fe['text']); ?></td></tr>
 <?php } ?>
 </table>

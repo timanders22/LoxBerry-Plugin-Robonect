@@ -12,7 +12,7 @@
  * und gibt array(bool ok, string grund) zurueck (mo_befehl_ergebnis(), mo_befehl_messer()). Die Token-Pruefung des
  * Endpunkts ersetzen die Anmeldung am Broker und die beiden Haken.
  *
- * Sieben Pulse (nur "1"; Loxone sendet feste 1). Sechs davon fahren den Maeher und stehen hinter dem zweiten Haken
+ * Sieben Pulse (nur "1"; Loxone sendet feste 1) und auftrag (Minuten). Alle ausser messer_gewechselt fahren den Maeher und stehen hinter dem zweiten Haken
  * "Maeher ueber MQTT steuern" (befehle_mqtt_steuern, ab Werk aus, Entwurf rb E11); messer_gewechselt braucht nur den
  * ersten. Sperrzeit (Hausherr 19.10.2026, ENTSCHEIDUNGEN Punkt 2): starten und anhalten 10 s, Betriebsarten 60 s. Die
  * Sperre der Bruecke gilt fuer gleichen Namen und gleichen Wert - ein Puls hat immer den Wert 1, also je Name.
@@ -47,6 +47,11 @@ $mo_liste = array(
     'heim'        => $mo_befehl('home', 'Rasenmäher zur Ladestation (MQTT)', 'BEFEHL.K_HEIM', 60, $mo_sechzig),
     'feierabend'  => $mo_befehl('eod', 'Rasenmäher Ende des Tages (MQTT)', 'BEFEHL.K_FEIERABEND', 60, $mo_sechzig),
     'handbetrieb' => $mo_befehl('man', 'Rasenmäher Handbetrieb (MQTT)', 'BEFEHL.K_HANDBETRIEB', 60, $mo_sechzig),
+    'auftrag'     => array('art' => 'ganz', 'min' => 15, 'max' => 480, 'eingreifend' => true, 'sperre_s' => 60, 'begruendung' => $mo_sechzig,
+                           'titel' => 'Rasenmäher Mähauftrag Minuten (MQTT)', 'kachel' => 'BEFEHL.K_AUFTRAG', 'quittung' => 'ausgefuehrt',
+                           'tun' => function ($w, $t) {
+                               return mo_befehl_ergebnis(mo_command('job', isset($t['nr']) ? (int) $t['nr'] : 1, mo_auftrag_param($w), false, 'mqtt'));
+                           }),
     'messer_gewechselt' => array('art' => 'puls', 'eingreifend' => false, 'titel' => 'Rasenmäher Messerwechsel quittieren (MQTT)',
                                  'kachel' => 'BEFEHL.K_MESSER', 'quittung' => 'ausgefuehrt',
                                  'tun' => function ($w, $t) {

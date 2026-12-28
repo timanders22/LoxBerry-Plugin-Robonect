@@ -226,7 +226,7 @@ function mo_upgrade_marke_gilt()
     $p = mo_paths();
     if (!is_file($p['marke'])) { return false; }
     $roh = trim((string) @file_get_contents($p['marke']));
-    if (preg_match('/^[0-9]{1,12}$/', $roh) !== 1) { return false; }
+    if (preg_match('/^[0-9]{1,12}\z/', $roh) !== 1) { return false; }
     $alter = time() - (int) $roh;
     return $alter >= -300 && $alter < 3600;
 }
@@ -268,6 +268,23 @@ function mo_vorgaben()
     'ansage_regeln' => ansage_regeln_vorgaben(),
     'ansage_token_herkunft' => array(),
 );
+}
+
+/** Die Grenzen der Zahlen und Schalter - eine Stelle fuer Laden, Formular und Sicherung. */
+function mo_grenzen()
+{
+    return array('cache_sec' => array(5, 300), 'blade_hours' => array(1, 2000), 'blade_base' => array(0, 100000),
+        'mqtt_enabled' => array(0, 1), 'befehle_mqtt_ein' => array(0, 1), 'befehle_mqtt_steuern' => array(0, 1), 'stat_ein' => array(0, 1));
+}
+
+/** Eine gespeicherte Zahl fuer den Betrieb: ausserhalb der Grenzen gilt die naechste Grenze, ohne Zahl die Vorgabe. */
+function mo_zahl_sicher($w, array $grenzen, $vorgabe)
+{
+    if (is_bool($w)) { $w = $w ? 1 : 0; }
+    if ($grenzen === array(0, 1) && ($w === null || (is_string($w) && trim($w) === ''))) { return 0; }
+    if (is_float($w) && abs($w) < 1e9) { $w = (int) $w; }
+    if (!is_int($w) && !(is_string($w) && preg_match('/^\s*-?[0-9]{1,9}\s*\z/', $w))) { return (int) $vorgabe; }
+    return max($grenzen[0], min($grenzen[1], (int) $w));
 }
 
 /** Hoechstzahl gefuehrter Maeher. Steht GENAU EINMAL - Formular, Speicher-
@@ -633,6 +650,11 @@ function mo_config(&$zustand = null, $erzeugen = true) {
     if (!is_array($cfg['notify'])) { $cfg['notify'] = array(); }
     if (!is_array($cfg['tts'])) { $cfg['tts'] = array(); }
     $cfg['notify'] += array('audio' => 1, 'push' => 0, 'fehler' => 1, 'fertig' => 1, 'messer' => 1, 'akku' => 0);
+    foreach ($cfg['notify'] as $mo_k => $mo_w) { $cfg['notify'][$mo_k] = empty($mo_w) ? 0 : 1; }
+    $mo_vor = mo_vorgaben();
+    foreach (mo_grenzen() as $mo_k => $mo_g) { $cfg[$mo_k] = mo_zahl_sicher($cfg[$mo_k], $mo_g, $mo_vor[$mo_k]); }
+    $cfg['mqtt_topic'] = mo_mqtt_praefix(is_scalar($cfg['mqtt_topic']) ? $cfg['mqtt_topic'] : '');
+    if (!is_scalar($cfg['aktionstoken'])) { $cfg['aktionstoken'] = ''; }
     /* Nr. 36 b, Stufe 2 (1.1.18): die Vorgaben des Blocks tts kommen aus der gemeinsamen
      * Sprachausgabe - dieselben Werte wie bis 1.1.17 (ab Werk unveraendert: Music Server ohne
      * IP; eingeschaltet wird mit dem Haken notify.audio), seit Modul 1.1.x dazu sonos_zone und
@@ -649,8 +671,9 @@ function mo_mowers() {
      * Traegt er keine, erbt er die Vorgabe - und verhaelt sich damit genau
      * wie bisher. Das ist der Aktualisierungsfall, und er darf sich nicht
      * still aendern. */
-    $iv_vor = max(1, (int) $cfg['blade_hours']);
-    $np_vor = max(0, (int) $cfg['blade_base']);
+    $iv_vor = $cfg['blade_hours'];
+    $np_vor = $cfg['blade_base'];
+    $gr = mo_grenzen();
     $out = array(); $n = 0;
     foreach ((array) $cfg['mowers'] as $m) {
         $m = (array) $m;
@@ -662,8 +685,8 @@ function mo_mowers() {
                          'ip' => trim((string) $m['ip']),
                          'user' => (string) (isset($m['user']) ? $m['user'] : ''),
                          'pass' => (string) (isset($m['pass']) ? $m['pass'] : ''),
-                         'blade_hours' => $eigen_iv ? max(1, (int) $m['blade_hours']) : $iv_vor,
-                         'blade_base'  => $eigen_np ? max(0, (int) $m['blade_base']) : $np_vor,
+                         'blade_hours' => $eigen_iv ? mo_zahl_sicher($m['blade_hours'], $gr['blade_hours'], $iv_vor) : $iv_vor,
+                         'blade_base'  => $eigen_np ? mo_zahl_sicher($m['blade_base'], $gr['blade_base'], $np_vor) : $np_vor,
                          /* Damit die Oberflaeche "eigener Wert" von "geerbt"
                           * unterscheiden kann, ohne die Rohdaten ein zweites
                           * Mal auszuwerten. */
@@ -671,6 +694,8 @@ function mo_mowers() {
     }
     return $out;
 }
+/** Steht unter der Nummer noch der Maeher $m? Waehrend eines Abrufs kann er ausgetragen worden sein. */
+function mo_noch_da($n, $m) { $x = mo_mower($n); return $x !== null && $x['ip'] === $m['ip']; }
 function mo_mower($n) { $m = mo_mowers(); $n = max(1, (int) $n); return isset($m[$n]) ? $m[$n] : null; }
 
 /**
@@ -760,16 +785,20 @@ function mo_log_tail($datei, $max = 200, $block = 8192) {
 function mo_log_roh($msg) {
     $p = mo_paths(); $f = $p['log'];
     if (!is_dir(dirname($f))) { @mkdir(dirname($f), 0775, true); }
+    mo_log_kappen($f);
     @file_put_contents($f, '[' . date('Y-m-d H:i:s') . '] ' . mo_zeile_saeubern($msg) . "\n", FILE_APPEND);
+}
+
+function mo_log_kappen($f)
+{
+    clearstatcache(true, $f);
+    if (is_file($f) && filesize($f) > 512000) { mo_write_atomic($f, implode("\n", mo_log_tail($f, 200)) . "\n"); }
 }
 
 function mo_log($msg) {
     $p = mo_paths(); $f = $p['log'];
     if (!is_dir(dirname($f))) { @mkdir(dirname($f), 0775, true); }
-    clearstatcache(true, $f);
-    if (is_file($f) && filesize($f) > 512000) {
-        mo_write_atomic($f, implode("\n", mo_log_tail($f, 200)) . "\n");
-    }
+    mo_log_kappen($f);
     // Sicherheitsnetz: falls je ein Passwort in eine Meldung geraet, wird es maskiert
     /* Erst ab vier Zeichen maskieren.
        Ein Passwort wie "a" oder "abc" haette sonst jedes Vorkommen dieser
@@ -955,6 +984,30 @@ function mo_http_abruf($url, $ctx)
     return array($t, $code);
 }
 
+/** Das Modul schreibt Fehlertexte in Latin-1 (am Geraet gemessen): gueltige UTF-8-Folgen bleiben, jedes andere Byte wird umgesetzt. */
+function mo_utf8($s)
+{
+    $s = (string) $s;
+    if (preg_match('//u', $s) === 1) { return $s; }
+    $neu = preg_replace_callback('/[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]'
+        . '|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2}|[\x80-\xFF]/', function ($m) {
+        $b = ord($m[0]);
+        return strlen($m[0]) > 1 ? $m[0] : chr(0xC0 | ($b >> 6)) . chr(0x80 | ($b & 0x3F));
+    }, $s);
+    return is_string($neu) ? $neu : $s;
+}
+
+/** Eine Antwort des Moduls ohne Kennwoerter: cmd=wlan traegt die des WLAN im Klartext (ap.password, station.password). */
+function mo_ohne_kennwort($w)
+{
+    if (!is_array($w)) { return $w; }
+    foreach ($w as $k => $v) {
+        if (is_array($v)) { $w[$k] = mo_ohne_kennwort($v); }
+        elseif ($v !== '' && $v !== null && preg_match('/pass|kennwort|psk|pwd|secret|key/i', (string) $k)) { $w[$k] = '***'; }
+    }
+    return $w;
+}
+
 /* C3 (Durchgang 01.10.2026): $stumm_beachten = false fuer Befehle und das
  * Quittieren - sie fragen das Modul immer selbst, auch wenn ein Abruf eben
  * in die Zeitgrenze lief. */
@@ -1008,7 +1061,9 @@ function mo_api_roh($cmd, $dev = 1, $extra = '', $tmo = 3, $stumm_beachten = tru
     }
 
     if ($r === false) {
-        mo_stumm_setzen($dev);
+        /* Nur ein ausgebliebener Status oder Befehl macht den Maeher stumm: health, error und timer beantwortet das Modul zeitweise
+         * erst nach mehr als 5 s (am Geraet gemessen), und danach galt er 60 s lang als nicht erreichbar. */
+        if (in_array($cmd, array('status', 'mode', 'start', 'stop'), true) && mo_noch_da($dev, $m)) { mo_stumm_setzen($dev); }
         return array(null, 'keine_antwort',
                      $netzfehler !== '' ? $netzfehler : 'keine Antwort in ' . (int) $tmo . ' s');
     }
@@ -1022,7 +1077,7 @@ function mo_api_roh($cmd, $dev = 1, $extra = '', $tmo = 3, $stumm_beachten = tru
         return array(null, 'abgewiesen', 'Das Modul hat abgewiesen (HTTP ' . $code . ')');
     }
     mo_stumm_loeschen($dev);
-    $j = @json_decode($r, true);
+    $j = @json_decode(mo_utf8($r), true);
     if (!is_array($j)) {
         /* HTML statt JSON heisst: es hat etwas anderes geantwortet als die
          * Schnittstelle - meist die Anmeldeseite oder ein Zwischengeraet. */
@@ -1030,13 +1085,6 @@ function mo_api_roh($cmd, $dev = 1, $extra = '', $tmo = 3, $stumm_beachten = tru
             . (stripos((string) $r, '<html') !== false ? ' (es kam HTML - falsche Adresse?)' : ''));
     }
     return array($j, '', '');
-}
-
-/** Schlanke Huelle: liefert nur die Daten. Fuer Aufrufer, die den Grund
- *  nicht brauchen - die Schnittstelle der Funktion bleibt damit unveraendert. */
-function mo_api($cmd, $dev = 1, $extra = '', $tmo = 3) {
-    list($j, , ) = mo_api_roh($cmd, $dev, $extra, $tmo);
-    return $j;
 }
 
 /**
@@ -1125,7 +1173,7 @@ function mo_zahl_aus($quelle, $name, $fehlwert, array &$fehlt)
         return $fehlwert;
     }
     $w = $quelle[$name];
-    if (is_bool($w) || is_array($w) || is_object($w) || $w === null || !is_numeric($w)) {
+    if (is_bool($w) || is_array($w) || is_object($w) || $w === null || !is_numeric($w) || abs($w + 0) > 2e9) {
         $fehlt[] = $name;
         return $fehlwert;
     }
@@ -1220,7 +1268,7 @@ function mo_state($dev = 1, $force = false, $stumm_beachten = true) {
                  * Namen (code, modus, stunden, timer). Ueber HTTP bleibt der
                  * dokumentierte Fehlwert stehen; ueber MQTT geht ein
                  * Zustand ohne Aussage als '-' hinaus (Entscheidungen 5/8). */
-                'fehlt' => array());
+                'fehlt' => array(), 'naechster' => null);
     if ($m === null) { return $st; }
     list($j, $grund, $gtext) = mo_api_roh('status', $dev, '', 3, $stumm_beachten);
     $st['grund'] = $grund;
@@ -1261,6 +1309,7 @@ function mo_state($dev = 1, $force = false, $stumm_beachten = true) {
             $mo_tf = array();
             $st['timer'] = (int) mo_zahl_aus($j['timer'], 'status', -1, $mo_tf);   // E2: -1 statt 0
             if ($mo_tf) { $mo_fehlt[] = 'timer'; $mo_fl[] = 'timer'; }
+            $st['naechster'] = mo_modul_zeit(isset($j['timer']['next']) ? $j['timer']['next'] : null);
         } else {
             $mo_fehlt[] = 'timer';
             $mo_fl[] = 'timer';
@@ -1272,7 +1321,7 @@ function mo_state($dev = 1, $force = false, $stumm_beachten = true) {
         }
         $st['fehlt'] = $mo_fl;
         if (isset($j['error']) && is_array($j['error'])) {
-            $st['fehlertext'] = isset($j['error']['error_message'])
+            $st['fehlertext'] = isset($j['error']['error_message']) && is_scalar($j['error']['error_message'])
                 ? mo_zeile_saeubern($j['error']['error_message']) : '';
             $mo_ecode = array();
             $st['fehler'] = (int) mo_zahl_aus($j['error'], 'error_code', 0, $mo_ecode);
@@ -1315,8 +1364,11 @@ function mo_state($dev = 1, $force = false, $stumm_beachten = true) {
      * erreichbarem Maeher, sonst kostete ein stummer Maeher die Zeitgrenze
      * doppelt. */
     $klima = mo_klima_aus(isset($j['health']) ? $j['health'] : null);
-    if ($klima === null && $st['ok'] === 1) {
-        $h = mo_api('health', $dev);
+    $kf = mo_tmpdir() . '/klima_' . $dev;
+    $kz = $klima === null && is_file($kf) && abs(time() - filemtime($kf)) < 600 ? (int) file_get_contents($kf) : 0;     // Ausfaelle hintereinander
+    if ($klima === null && $st['ok'] === 1 && $kz < 2) {
+        list($h, $hg) = mo_api_roh('health', $dev);
+        if ($hg === 'keine_antwort') { if (mo_noch_da($dev, $m)) { @file_put_contents($kf, $kz + 1); } } elseif (is_file($kf)) { @unlink($kf); }
         $klima = mo_klima_aus((is_array($h) && isset($h['health'])) ? $h['health'] : null);
     }
     if ($klima !== null) {
@@ -1338,6 +1390,7 @@ function mo_state($dev = 1, $force = false, $stumm_beachten = true) {
          * Maeher) heisst weiter "nicht faellig". */
         $st['messer_warn'] = ($st['stunden'] < 0) ? -1 : 0;
     }
+    if (!mo_noch_da($dev, $m)) { return $st; }
     mo_write_json($cache, $st);
     /* A12: solange der Maeher antwortet, wird wie bisher am WORTLAUT
      * verglichen - ein Wechsel von "parkt" auf "maeht" gehoert sofort ins
@@ -1400,7 +1453,7 @@ function mo_gleichwert_oeffnen($dev)
 }
 
 /** Seit wie vielen Sekunden ging derselbe Modus hinaus? -1 = nicht gesperrt. */
-function mo_gleichwert_seit($fh, $soll)
+function mo_gleichwert_seit($fh, $soll, $dev)
 {
     @rewind($fh);
     $d = json_decode((string) @stream_get_contents($fh), true);
@@ -1410,16 +1463,22 @@ function mo_gleichwert_seit($fh, $soll)
     $seit = time() - (int) $d['t'];
     // Uhr zurueckgesprungen: der Merker sagt nichts mehr.
     if ($seit < 0 || $seit >= MO_GLEICHWERT_S) { return -1; }
+    $f = mo_auftrag_datei($dev);
+    clearstatcache(true, $f);
+    if (is_file($f) && filemtime($f) >= (int) $d['t'] && filemtime($f) <= time() + 1) { return -1; }
     return ((string) $d['w'] === (string) $soll) ? $seit : -1;
 }
 
-/** Den gesendeten Modus vermerken (nur nach OK=1). */
-function mo_gleichwert_merken($fh, $soll)
+/** Den gesendeten Modus vermerken (nur nach OK=1); $ab: wann er hinausging. */
+function mo_gleichwert_merken($fh, $soll, $ab)
 {
-    $js = json_encode(array('w' => (string) $soll, 't' => time()));
+    $js = json_encode(array('w' => (string) $soll, 't' => (int) $ab));
     return $js !== false && @ftruncate($fh, 0) && @rewind($fh)
         && @fwrite($fh, $js) === strlen($js) && @fflush($fh);
 }
+
+/** Wann zuletzt start oder stop hinausging: ein davor vermerkter Modus gilt nicht mehr. */
+function mo_auftrag_datei($dev) { return mo_tmpdir() . '/auftrag_' . max(1, (int) $dev); }
 
 function mo_gleichwert_schliessen($fh)
 {
@@ -1436,7 +1495,7 @@ function mo_gleichwert_lesen($dev, $soll)
     if (!is_file($f)) { return -1; }
     $fh = @fopen($f, 'r');
     if ($fh === false) { return -1; }
-    $s = mo_gleichwert_seit($fh, $soll);
+    $s = mo_gleichwert_seit($fh, $soll, $dev);
     @fclose($fh);
     return $s;
 }
@@ -1504,7 +1563,7 @@ function mo_command($cmd, $dev = 1, $param = '', $probe = false, $quelle = 'http
                     return array(0, 'Unbekannter Auftragsparameter: ' . mo_kuerzen($k, 40)
                                   . ' (erlaubt: ' . implode(', ', $erlaubt) . ')', 'anfrage');
                 }
-                if (preg_match('/^[0-9A-Za-z:.\-]{1,16}$/', $v) !== 1) {
+                if (preg_match('/^[0-9A-Za-z:.\-]{1,16}\z/', $v) !== 1) {
                     return array(0, 'Unzulässiger Wert für ' . $k . ': ' . mo_kuerzen($v, 40), 'anfrage');
                 }
                 $teile[] = rawurlencode($k) . '=' . rawurlencode($v);
@@ -1547,7 +1606,7 @@ function mo_command($cmd, $dev = 1, $param = '', $probe = false, $quelle = 'http
             return array(0, 'nicht gesendet - der Merker der Gleichwert-Sperre ist nicht nutzbar', 'merker',
                          array('GRUND' => 'bremse_merker'));
         }
-        $mo_seit = mo_gleichwert_seit($fh, $soll);
+        $mo_seit = mo_gleichwert_seit($fh, $soll, $dev);
         if ($mo_seit >= 0) {
             mo_gleichwert_schliessen($fh);
             mo_log('Befehl ' . $zeile . ' nicht erneut gesendet - derselbe Modus ging vor ' . $mo_seit
@@ -1566,7 +1625,10 @@ function mo_command($cmd, $dev = 1, $param = '', $probe = false, $quelle = 'http
      * C4: und er nennt den GRUND. Bis 1.1.14 sahen falsches Kennwort, eine
      * Ablehnung durch das Modul und ein Zeitablauf gleich aus - beim
      * Zeitablauf hatte das Modul den Befehl aber schon empfangen. */
+    if ($soll === null) { @touch(mo_auftrag_datei($dev)); }
+    $ab = time();
     list($j, $grund, $gtext) = mo_api_roh($ziel[0], $dev, $ziel[1], 3, false);
+    if ($soll === null) { @touch(mo_auftrag_datei($dev)); }
     if (is_array($j) && isset($j['successful']) && !$j['successful']) {
         $grund = 'modul';
         $mo_mt = '';
@@ -1579,10 +1641,11 @@ function mo_command($cmd, $dev = 1, $param = '', $probe = false, $quelle = 'http
     }
     $ok = (is_array($j) && $grund === '') ? 1 : 0;
     if ($fh !== null) {
-        if ($ok && !mo_gleichwert_merken($fh, $soll)) {
+        if ($ok && !mo_gleichwert_merken($fh, $soll, $ab)) {
             mo_log('Befehl ' . $zeile . ': gesendet, aber der Merker der Gleichwert-Sperre liess sich '
                 . 'nicht schreiben - ein gleicher Befehl ginge erneut hinaus.');
         }
+        if (in_array($grund, array('keine_antwort', 'kein_json'), true)) { @ftruncate($fh, 0); }
         mo_gleichwert_schliessen($fh);
     }
     if (!$ok && $grund === 'keine_antwort') {
@@ -2833,7 +2896,8 @@ function mo_lauf_datei() { return mo_paths()['datadir'] . '/lauf.json'; }
 
 function mo_lauf_lesen()
 {
-    $d = mo_json_lesen(mo_lauf_datei());
+    $ersatz = meld_merker_ersatz(mo_lauf_datei());
+    $d = mo_json_lesen(is_file($ersatz) ? $ersatz : mo_lauf_datei());
     $d += array('ts' => 0, 'zaehler' => 0, 'ok' => 0, 'gut' => array());
     return array('ts' => (int) $d['ts'], 'zaehler' => (int) $d['zaehler'], 'ok' => (int) $d['ok'],
                  'gut' => is_array($d['gut']) ? array_map('intval', $d['gut']) : array());
@@ -2852,7 +2916,7 @@ function mo_lauf_vermerken($ok, array $gut = array())
     $a = mo_lauf_lesen();
     $neu = array('ts' => time(), 'zaehler' => ((int) $a['zaehler'] + 1) % 1000,
                  'ok' => $ok ? 1 : 0, 'gut' => array_fill_keys($gut, time()) + $a['gut']);
-    mo_write_json(mo_lauf_datei(), $neu);
+    meld_merker_schreiben(mo_lauf_datei(), (string) json_encode($neu));
     return $neu;
 }
 
@@ -2878,24 +2942,49 @@ function mo_fehler_liste()
 }
 
 /** Einen Fehler vermerken - nur den WECHSEL, nicht jeden Durchlauf. */
-function mo_fehler_vermerken($name, $code, $text)
+function mo_fehler_vermerken($name, $code, $text, $ip = '')
 {
     $l = mo_fehler_liste();
-    $l[] = array('ts' => time(), 'name' => (string) $name,
+    $l[] = array('ts' => time(), 'name' => (string) $name, 'ip' => (string) $ip,
                  'code' => (int) $code, 'text' => (string) $text);
     // Harte Obergrenze: eine Liste ohne Grenze waechst, bis jemand darueber
     // stolpert. 40 Eintraege sind rund 4 kB.
-    if (count($l) > 40) { $l = array_slice($l, -40); }
+    // Zuerst weicht, was zu keinem eingerichteten Maeher gehoert, dann der aelteste Eintrag des Maehers mit den meisten.
+    $ips = array_column(mo_mowers(), 'ip', 'name');
+    $alle = array_column(mo_mowers(), 'ip');
+    $wer = array_map(function ($e) use ($ips, $alle) {
+        $x = is_array($e) && !empty($e['ip']) && is_string($e['ip']) ? $e['ip'] : '';
+        if ($x === '' && isset($e['name']) && is_string($e['name']) && isset($ips[$e['name']])) { $x = $ips[$e['name']]; }
+        return in_array($x, $alle, true) ? $x : '';
+    }, $l);
+    while (count($wer) > 40) {
+        $zahl = array_count_values($wer);
+        unset($wer[array_search(isset($zahl['']) ? '' : (string) array_search(max($zahl), $zahl, true), $wer, true)]);
+    }
+    $l = array_values(array_intersect_key($l, $wer));
     mo_write_json(mo_fehler_datei(), $l);
 }
 
-/** Stunden seit dem letzten vermerkten Fehler; -1 = keiner bekannt. */
-function mo_fehler_alter_h()
+/** Die Fehler eines Maehers. Ein Eintrag bis 1.1.45 traegt keine Adresse, dort zaehlt der Name; bei nur einem eingerichteten Maeher ist er seiner. */
+function mo_fehler_von($dev)
 {
-    $l = mo_fehler_liste();
+    $l = array_values(array_filter(mo_fehler_liste(), 'is_array'));
+    $m = mo_mowers();
+    if (!isset($m[$dev])) { return $l; }
+    $allein = count($m) < 2;
+    $m = $m[$dev];
+    return array_values(array_filter($l, function ($e) use ($m, $allein) {
+        return !empty($e['ip']) ? $e['ip'] === $m['ip'] : $allein || isset($e['name']) && $e['name'] === $m['name'];
+    }));
+}
+
+/** Stunden seit dem letzten vermerkten Fehler dieses Maehers; -1 = keiner bekannt. */
+function mo_fehler_alter_h($dev = 1)
+{
+    $l = mo_fehler_von($dev);
     if (!$l) { return -1; }
     $letzt = end($l);
-    if (!is_array($letzt) || empty($letzt['ts'])) { return -1; }
+    if (empty($letzt['ts'])) { return -1; }
     return (int) floor(max(0, time() - (int) $letzt['ts']) / 3600);
 }
 
@@ -2912,32 +3001,273 @@ function mo_fehler_alter_h()
  * ================================================================== */
 function mo_stat_datei() { return mo_paths()['datadir'] . '/statistik.json'; }
 
-function mo_stat_lesen()
+function mo_stat_teil($d)
 {
-    $d = mo_json_lesen(mo_stat_datei());
-    $d += array('tag' => '', 'woche' => '', 'eins_heute' => 0, 'min_heute' => 0,
-                'eins_woche' => 0, 'min_woche' => 0);
+    $d = (is_array($d) ? $d : array()) + array('tag' => '', 'woche' => '', 'eins_heute' => 0, 'min_heute' => 0,
+                'eins_woche' => 0, 'min_woche' => 0, 'tage' => array());
     // Umlauf beim LESEN, nicht nur beim Schreiben: sonst zeigte die
     // Oberflaeche am Morgen noch die Zahlen von gestern.
+    if (!is_array($d['tage'])) { $d['tage'] = array(); }
+    // bis 1.1.45 ohne 'tage': der zuletzt gezaehlte Tag bringt seine Zahlen mit
+    if ((int) $d['eins_heute'] > 0 && is_string($d['tag']) && preg_match('/^\d{8}\z/', $d['tag']) && !isset($d['tage'][$d['tag']])) { $d['tage'][$d['tag']] = array('eins' => (int) $d['eins_heute'], 'min' => (int) $d['min_heute']); }
     if ($d['tag'] !== date('Ymd'))   { $d['eins_heute'] = 0; $d['min_heute'] = 0; }
     if ($d['woche'] !== date('oW'))  { $d['eins_woche'] = 0; $d['min_woche'] = 0; }
     return $d;
 }
 
-/** Einen abgeschlossenen Einsatz aufnehmen. */
-function mo_stat_einsatz($minuten)
+/**
+ * Ohne $dev: alle Maeher zusammen. Mit $dev: dieser Maeher ('je', nach Adresse). Sind keine Einsaetze eines anderen
+ * vermerkt, gilt bei einem einzelnen Maeher die Summe - sie traegt auch, was vor 1.1.46 gezaehlt wurde.
+ */
+function mo_stat_lesen($dev = null)
+{
+    $d = mo_json_lesen(mo_stat_datei());
+    $je = isset($d['je']) && is_array($d['je']) ? $d['je'] : array();
+    $m = $dev === null ? array() : mo_mowers();
+    if (isset($m[$dev]) && (count($m) > 1 || array_diff_key($je, array($m[$dev]['ip'] => 1)))) {
+        return mo_stat_teil(isset($je[$m[$dev]['ip']]) ? $je[$m[$dev]['ip']] : null);
+    }
+    unset($d['je']);
+    return mo_stat_teil($d);
+}
+
+/** Einen abgeschlossenen Einsatz aufnehmen: in die Summe und beim Maeher. */
+function mo_stat_einsatz($minuten, $dev = 1)
 {
     $cfg = mo_config();
     if (empty($cfg['stat_ein'])) { return; }
-    $d = mo_stat_lesen();
-    $d['tag'] = date('Ymd');
-    $d['woche'] = date('oW');
-    $d['eins_heute'] = (int) $d['eins_heute'] + 1;
-    $d['eins_woche'] = (int) $d['eins_woche'] + 1;
+    $mw = mo_mowers();
+    foreach ($mw as $n => $x) {     // dieselbe Adresse unter zwei Nummern zaehlt einmal
+        if (isset($mw[$dev]) && $x['ip'] === $mw[$dev]['ip']) { if ((int) $n !== (int) $dev) { return; } break; }
+    }
     $m = max(0, (int) $minuten);
-    $d['min_heute'] = (int) $d['min_heute'] + $m;
-    $d['min_woche'] = (int) $d['min_woche'] + $m;
-    mo_write_json(mo_stat_datei(), $d);
+    $dazu = function ($d) use ($m) {
+        $d = mo_stat_teil($d);
+        $heute = date('Ymd');
+        $d['tag'] = $heute;
+        $d['woche'] = date('oW');
+        foreach (array('eins_heute' => 1, 'eins_woche' => 1, 'min_heute' => $m, 'min_woche' => $m) as $k => $p) { $d[$k] = (int) $d[$k] + $p; }
+        $t = isset($d['tage'][$heute]) && is_array($d['tage'][$heute]) ? $d['tage'][$heute] + array('eins' => 0, 'min' => 0) : array('eins' => 0, 'min' => 0);
+        $d['tage'][$heute] = array('eins' => (int) $t['eins'] + 1, 'min' => (int) $t['min'] + $m);
+        ksort($d['tage']);
+        $d['tage'] = array_slice($d['tage'], -14, null, true);
+        return $d;
+    };
+    $d = mo_json_lesen(mo_stat_datei());
+    $je = isset($d['je']) && is_array($d['je']) ? $d['je'] : array();
+    unset($d['je']);
+    if (isset($mw[$dev])) { $je[$mw[$dev]['ip']] = $dazu(isset($je[$mw[$dev]['ip']]) ? $je[$mw[$dev]['ip']] : null); }
+    $ips = array_column($mw, 'ip');
+    $alt = date('Ymd', time() - 14 * 86400);
+    foreach ($je as $ip => $t) {     // ausgetragene Maeher fallen nach zwei Wochen heraus
+        if (!in_array((string) $ip, $ips, true) && (!is_array($t) || !isset($t['tag']) || (string) $t['tag'] < $alt)) { unset($je[$ip]); }
+    }
+    mo_write_json(mo_stat_datei(), $dazu($d) + array('je' => $je));
+}
+
+/* ---------------- Verlauf und Zeitplan, nur im Arbeitsspeicher ---------------- */
+
+define('MO_VERLAUF_TAKT', 300);
+define('MO_VERLAUF_LUECKE', 900);
+define('MO_VERLAUF_PUNKTE', 1500);
+
+function mo_ram_datei($art, $ip) { return mo_paths()['tmp'] . '/' . $art . '_' . substr(sha1((string) $ip), 0, 12) . '.json'; }
+
+/** Lage fuer die Zeitleiste; '' = der Maeher nennt gerade keinen bekannten Zustand. */
+function mo_lage(array $st)
+{
+    if (empty($st['ok'])) { return 'weg'; }
+    if (isset($st['fehler']) && (int) $st['fehler'] > 0) { return 'stoerung'; }
+    $t = array(1 => 'steht', 2 => 'maeht', 3 => 'unterwegs', 4 => 'laedt', 5 => 'unterwegs', 6 => 'unterwegs',
+               7 => 'stoerung', 8 => 'stoerung', 16 => 'steht', 17 => 'steht', 18 => 'steht');
+    return isset($t[(int) $st['code']]) ? $t[(int) $st['code']] : '';
+}
+
+/** Punkte der letzten 24 Stunden: array(array(ts, lage, akku|null, temperatur|null), ...), aelteste zuerst. */
+function mo_verlauf_lesen($ip, $jetzt = null)
+{
+    $jetzt = $jetzt === null ? time() : (int) $jetzt;
+    $d = mo_json_lesen(mo_ram_datei('verlauf', $ip));
+    $zahl = function ($w) { return $w === null || is_int($w) || is_float($w); };
+    return array_values(array_filter(isset($d['punkte']) && is_array($d['punkte']) ? $d['punkte'] : array(), function ($p) use ($jetzt, $zahl) {
+        return is_array($p) && array_keys($p) === array(0, 1, 2, 3) && is_int($p[0]) && is_string($p[1]) && $zahl($p[2]) && $zahl($p[3])
+            && $p[0] <= $jetzt && $p[0] > $jetzt - 86400 - MO_VERLAUF_LUECKE;
+    }));
+}
+
+/** Alle fuenf Minuten und bei jedem Wechsel der Lage ein Punkt. */
+function mo_verlauf_vermerken($dev, array $st, $jetzt = null)
+{
+    $m = mo_mower($dev);
+    if ($m === null) { return false; }
+    $jetzt = $jetzt === null ? time() : (int) $jetzt;
+    $p = mo_verlauf_lesen($m['ip'], $jetzt);
+    $vor = $p ? $p[count($p) - 1] : null;
+    $lage = mo_lage($st);
+    if ($lage === '' && $vor !== null && $vor[1] !== 'weg') { $lage = $vor[1]; }
+    if ($vor !== null && $vor[1] === $lage && $jetzt - $vor[0] < MO_VERLAUF_TAKT - 15) { return true; }
+    $da = !empty($st['ok']);
+    $p[] = array($jetzt, $lage, $da && $st['batterie'] >= 0 ? (int) $st['batterie'] : null, $da && $st['temperatur'] > -100 ? (float) $st['temperatur'] : null);
+    mo_tmpdir();
+    return mo_write_json(mo_ram_datei('verlauf', $m['ip']), array('punkte' => array_slice($p, -MO_VERLAUF_PUNKTE)));
+}
+
+/** Zusammenhaengende Strecken gleicher Lage: array(array(von, bis, lage), ...). Ohne Punkte bleibt eine Luecke. */
+function mo_verlauf_strecken(array $punkte, $jetzt)
+{
+    $aus = array();
+    foreach ($punkte as $i => $p) {
+        $n = isset($punkte[$i + 1]) ? $punkte[$i + 1][0] : (int) $jetzt;
+        $bis = $n - $p[0] <= MO_VERLAUF_LUECKE ? $n : $p[0] + MO_VERLAUF_TAKT;
+        $l = count($aus) - 1;
+        if ($l >= 0 && $aus[$l][1] === $p[0] && $aus[$l][2] === $p[1]) { $aus[$l][1] = $bis; } else { $aus[] = array($p[0], $bis, $p[1]); }
+    }
+    return $aus;
+}
+
+/** Datum und Uhrzeit des Moduls als Unixzeit; sein Feld 'unix' ist die Ortszeit, als waere sie UTC. */
+function mo_modul_zeit($x)
+{
+    if (!is_array($x) || !isset($x['date'], $x['time']) || !is_string($x['date']) || !is_string($x['time'])) { return null; }
+    if (preg_match('/^(\d{4})-(\d\d)-(\d\d)\z/', $x['date'], $d) !== 1) {
+        if (preg_match('/^(\d\d)\.(\d\d)\.(\d{4}|\d\d)\z/', $x['date'], $e) !== 1) { return null; }
+        $d = array('', strlen($e[3]) === 2 ? '20' . $e[3] : $e[3], $e[2], $e[1]);
+    }
+    if (preg_match('/^(\d\d):(\d\d)(?::(\d\d))?\z/', $x['time'], $z) !== 1 || !checkdate((int) $d[2], (int) $d[3], (int) $d[1])) { return null; }
+    return mktime((int) $z[1], (int) $z[2], isset($z[3]) ? (int) $z[3] : 0, (int) $d[2], (int) $d[3], (int) $d[1]);
+}
+
+/** Die eingeschalteten Zeiten aus cmd=timer: array(array(von, bis, array(Wochentage 1-7)), ...) in Minuten; null = keine Aussage. */
+function mo_zeitplan_aus($j)
+{
+    if (!is_array($j) || !isset($j['timer']) || !is_array($j['timer'])) { return null; }
+    $min = function ($s) { return is_string($s) && preg_match('/^(\d\d):(\d\d)\z/', $s, $m) === 1 && $m[1] < 25 && $m[2] < 60 ? 60 * $m[1] + $m[2] : null; };
+    $aus = array();
+    $ein = 0;
+    foreach ($j['timer'] as $t) {
+        if (!is_array($t) || empty($t['enabled'])) { continue; }
+        $ein++;
+        if (!isset($t['start'], $t['end'], $t['weekdays']) || !is_array($t['weekdays'])) { continue; }
+        $von = $min($t['start']);
+        $bis = $min($t['end']);
+        $tage = array();
+        foreach (array('mo', 'tu', 'we', 'th', 'fr', 'sa', 'su') as $i => $k) { if (!empty($t['weekdays'][$k])) { $tage[] = $i + 1; } }
+        if ($von === null || $bis === null) { continue; }
+        $ein--;
+        if ($tage && $von !== $bis) { $aus[] = array($von, $bis < $von ? $bis + 1440 : $bis, $tage); }
+    }
+    return $aus || $ein === 0 ? $aus : null;
+}
+
+/** Den Zeitplan des Maehers hoechstens einmal je Stunde lesen, nach einem Fehlschlag nach zehn Minuten wieder. */
+function mo_zeitplan_pflegen($dev, array $st, $jetzt = null)
+{
+    $m = mo_mower($dev);
+    if ($m === null || empty($st['ok'])) { return; }
+    $jetzt = $jetzt === null ? time() : (int) $jetzt;
+    $d = mo_zeitplan_lesen($m['ip']);
+    $alt = $jetzt - $d['versuch'];
+    if ($alt >= 0 && $alt < ($d['grund'] === '' ? 3600 : 600) - 15) { return; }
+    list($j, $grund) = mo_api_roh('timer', $dev);
+    $z = $grund === '' ? mo_zeitplan_aus($j) : null;
+    if ($z !== null) { $d = array('ts' => $jetzt, 'zeiten' => $z); }
+    mo_tmpdir();
+    mo_write_json(mo_ram_datei('zeitplan', $m['ip']), array('versuch' => $jetzt, 'grund' => $z !== null ? '' : ($grund !== '' ? $grund : 'feld_fehlt')) + $d);
+}
+
+function mo_zeitplan_lesen($ip)
+{
+    $d = mo_json_lesen(mo_ram_datei('zeitplan', $ip));
+    foreach (array('versuch' => 0, 'ts' => 0, 'grund' => '') as $k => $w) { if (!isset($d[$k]) || gettype($d[$k]) !== gettype($w)) { $d[$k] = $w; } }
+    $d['zeiten'] = $d['ts'] > 0 && isset($d['zeiten']) && is_array($d['zeiten']) ? array_values(array_filter($d['zeiten'], function ($z) {
+        return is_array($z) && isset($z[0], $z[1], $z[2]) && is_int($z[0]) && is_int($z[1]) && is_array($z[2]);
+    })) : null;
+    return $d;
+}
+
+function mo_zeitplan_frisch(array $d)
+{
+    $alter = time() - $d['ts'];
+    return $d['zeiten'] !== null && $alter >= 0 && $alter < 7800;
+}
+
+/** Der Wochenplan ab heute als Strecken: array(array(von, bis), ...), nach Beginn geordnet. */
+function mo_zeitplan_strecken(array $zeiten, $jetzt, $tage = 7)
+{
+    $aus = array();
+    list($j, $m, $t) = array_map('intval', explode('-', date('Y-n-j', $jetzt)));
+    for ($i = -1; $i < $tage; $i++) {
+        $w = (int) date('N', mktime(12, 0, 0, $m, $t + $i, $j));
+        foreach ($zeiten as $z) {
+            if (!in_array($w, $z[2], true)) { continue; }
+            $aus[] = array(mktime(0, $z[0], 0, $m, $t + $i, $j), mktime(0, $z[1], 0, $m, $t + $i, $j));
+        }
+    }
+    $ab = mktime(0, 0, 0, $m, $t, $j);
+    $aus = array_values(array_filter($aus, function ($s) use ($ab) { return $s[1] > $ab; }));
+    sort($aus);
+    return $aus;
+}
+
+/** Voraussichtlicher Tag des Messerwechsels aus der Maehdauer der letzten zwei Wochen; null unter drei Maehtagen. */
+function mo_messer_tag($dev, $rest_h, $jetzt = null)
+{
+    $jetzt = $jetzt === null ? time() : (int) $jetzt;
+    $tage = mo_stat_lesen($dev)['tage'];
+    $von = null;
+    $summe = 0;
+    $mit = 0;
+    for ($i = 14; $i >= 1; $i--) {
+        $t = date('Ymd', mktime(12, 0, 0, (int) date('n', $jetzt), (int) date('j', $jetzt) - $i, (int) date('Y', $jetzt)));
+        if (!isset($tage[$t]['min'])) { continue; }
+        if ($von === null) { $von = $i; }
+        $summe += (int) $tage[$t]['min'];
+        $mit += (int) $tage[$t]['min'] > 0 ? 1 : 0;
+    }
+    if ($mit < 3 || $rest_h <= 0) { return null; }
+    $in = $rest_h * 60 * $von / $summe;
+    return $in > 730 ? null : $jetzt + (int) round($in * 86400);
+}
+
+/** Parameter eines Maehauftrags ab sofort; danach faehrt der Maeher heim und bleibt dort. */
+function mo_auftrag_param($minuten) { return 'duration=' . (int) $minuten . '&after=1'; }
+
+/** Pruefzeile: waechst der Verlauf jedes Maehers? array(1|0|2, Text). */
+function mo_pruef_verlauf()
+{
+    $l = mo_mowers();
+    if (!$l) { return array(2, mo_t('TEXT.PRUEF_MAEHER_KEINER')); }
+    $a = mo_lauf_alter();
+    if ($a < 0 || $a > 300) { return array(2, mo_t('TEXT.PRUEF_VERLAUF_WARTET')); }
+    $ok = 1;
+    $t = array();
+    foreach ($l as $m) {
+        $p = mo_verlauf_lesen($m['ip']);
+        $alter = $p ? time() - $p[count($p) - 1][0] : null;
+        if ($alter === null || $alter > MO_VERLAUF_LUECKE) { $ok = 0; }
+        $t[] = mw_e($m['name']) . ': ' . ($alter === null ? mo_t('TEXT.PRUEF_VERLAUF_LEER') : sprintf(mo_t('TEXT.PRUEF_VERLAUF'), count($p), intdiv($alter, 60)));
+    }
+    return array($ok, implode('; ', $t));
+}
+
+/** Pruefzeile: ist der Zeitplan jedes Maehers gelesen? Ein Modul ohne Antwort darauf ist kein Fehler des Plugins. */
+function mo_pruef_zeitplan()
+{
+    $l = mo_mowers();
+    if (!$l) { return array(2, mo_t('TEXT.PRUEF_MAEHER_KEINER')); }
+    $a = mo_lauf_alter();
+    if ($a < 0 || $a > 300) { return array(2, mo_t('TEXT.PRUEF_VERLAUF_WARTET')); }
+    $ok = 1;
+    $t = array();
+    foreach ($l as $m) {
+        $d = mo_zeitplan_lesen($m['ip']);
+        $da = mo_zeitplan_frisch($d);
+        if (!$da) { $ok = 2; }
+        $grund = $d['grund'] !== '' ? mw_e($d['grund']) : mo_t('BILD.KEINE_VERBINDUNG');
+        $t[] = mw_e($m['name']) . ': ' . ($da ? sprintf(mo_t('TEXT.PRUEF_ZEITPLAN'), count($d['zeiten']), intdiv(time() - $d['ts'], 60))
+            : ($d['zeiten'] === null ? sprintf(mo_t('TEXT.PRUEF_ZEITPLAN_OHNE'), $grund) : sprintf(mo_t('TEXT.PRUEF_ZEITPLAN_ALT'), date('d.m.Y H:i', $d['ts']), $grund)));
+    }
+    return array($ok, implode('; ', $t));
 }
 
 /**
@@ -2957,12 +3287,12 @@ function mo_zusatzwerte($dev = 1)
     $out = array(
         'ts'          => (int) $lauf['ts'],
         'zaehler'     => (int) $lauf['zaehler'],
-        'fehleralter' => mo_fehler_alter_h(),
+        'fehleralter' => mo_fehler_alter_h($dev),
     );
     /* Gruppe 2 / MQTT (1.1.24, Entwurf rb E4): ohne den Haken "Einsaetze und Maehdauer mitzaehlen" gehen die vier
      * Werte als -1 hinaus (HTTP und MQTT) - bis 1.1.23 gar nicht, und in Loxone stand der letzte Wert. */
     $mo_stat = !empty($cfg['stat_ein']);
-    $s = $mo_stat ? mo_stat_lesen() : array();
+    $s = $mo_stat ? mo_stat_lesen($dev) : array();
     $out['einsheute'] = $mo_stat ? (int) $s['eins_heute'] : -1;
     $out['minheute']  = $mo_stat ? (int) $s['min_heute'] : -1;
     $out['einswoche'] = $mo_stat ? (int) $s['eins_woche'] : -1;
@@ -3002,7 +3332,7 @@ function mo_webport()
  *  anbietet"); in dieser Linie laedt nur mower_lib.php das Modul. */
 function mo_ansage_modi()
 {
-    $m = array('musicserver', 'ms4h', 'audioserver', 'custom', 'alexang', 'cc4lox', 'sonos4lox');
+    $m = array('aus', 'musicserver', 'ms4h', 'audioserver', 'custom', 'alexang', 'cc4lox', 'sonos4lox');
     if (version_compare(ANSAGE_FASSUNG, '1.1.4', '>=')) { $m[] = 'sonox'; }
     return $m;
 }
@@ -3054,8 +3384,8 @@ function mo_ansage_opt()
 }
 
 /**
- * Kontext der gemeinsamen Sprachausgabe: Webport, Kopfzeile, Ordner fuer <art>_letzte.json (der
- * Zwischenordner - dort lagen schon alexa_letzte.json und google_letzte.json, gleiche Form), Texte
+ * Kontext der gemeinsamen Sprachausgabe: Webport, Kopfzeile, Ordner fuer ansage_regeln.json und
+ * <art>_letzte.json (der Datenordner), Texte
  * aus [ANSAGE]. Den Satz zur Kennung TTS_EINTRAG bringt das Modul seit 1.1.2 selbst mit; die
  * eigene Umlenkung (TEXT.SICH_TTS_EINTRAG) ist seit 1.1.20 gestrichen. 'werk': die Werksart
  * dieser Linie ist der Music Server (mo_config()) - ohne den Eintrag sagte die Seite "Ab Werk aus".
@@ -3089,19 +3419,12 @@ function mo_ansage_warte($fn)
 {
     $d = mo_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $f = $d . '/ansage_warte.json';
-    $h = @fopen($f, 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
+    $h = meld_auf($d . '/ansage_warte.json');
+    if ($h === null) { return null; }
     $alt = json_decode((string) stream_get_contents($h), true);
     list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($f, 0600);
     return $erg;
 }
 
@@ -3130,6 +3453,7 @@ function mo_ansage_legen(array $l, $jetzt = null)
 function mo_ansage_token_pflegen($cfg = null)
 {
     if ($cfg === null) { $cfg = mo_config(); }
+    if (mo_tts($cfg)['mode'] === 'aus') { return false; }     // ein ungueltiger Block bleibt, wie er gespeichert ist
     list($neu, $her2, $g) = ansage_token_abgleich(mo_tts($cfg), isset($cfg['ansage_token_herkunft']) ? $cfg['ansage_token_herkunft'] : array(), mo_ansage_k());
     if (!$g) { return false; }
     $cfg = mo_config();
@@ -3197,11 +3521,11 @@ function mo_ansage_direkt($text, array $e = array(), $tts = null)
  * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln. "aus" und "kein Ziel eingerichtet" hinterlassen keine Zeile;
  * ein gescheitertes Ziel genau eine je Aenderung (ab Werk EIN darf kein Protokoll vollaufen). Text und Token stehen nie im Protokoll.
  */
-function mo_ansage_senden($jetzt = null)
+function mo_ansage_senden($jetzt = null, $noch = 20)
 {
     $d = mo_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
+    $fh = @fopen(meld_ort($d . '/ansage_senden.lock'), 'c');
     if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) { return 'laeuft'; }
     $erg = 'nichts';
     $l = mo_ansage_warte(function ($alt) { return array(array(), $alt); });
@@ -3210,6 +3534,7 @@ function mo_ansage_senden($jetzt = null)
     foreach (is_array($l) ? $l : array() as $e) {
         if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= MO_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
     }
+    $frisch = meld_ueberholt($frisch);
     if ($frisch) {
         $conf = mo_config();
         mo_ansage_token_pflegen($conf);
@@ -3223,31 +3548,41 @@ function mo_ansage_senden($jetzt = null)
             $lage = $a['r']['stand'] === 1 ? 'gesprochen' : ansage_kurz($a['r']);
             if ($a['r']['stand'] === 1 || (string) @file_get_contents($merk) !== $lage) { mo_log('Ansage: ' . ansage_regel_kurz($a)); }
             @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             mo_log('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
+    // was waehrend des Sendens dazukam, traf auf die Sperre
+    if ($noch > 0 && mo_ansage_warte(function ($alt) { return array($alt, count($alt)); })) { mo_ansage_senden($jetzt, $noch - 1); }
     return $erg;
 }
 
 function mo_ansage_k()
 {
+    $d = mo_paths()['datadir'];
     return array(
         'port'   => mo_webport(),
         'kopf'   => array('User-Agent: LoxBerry Robonect'),
-        'ordner' => mo_tmpdir(),
+        'ordner' => @is_dir($d) ? $d : mo_tmpdir(),
         't'      => function ($s) { return mo_t($s); },
         'werk'   => 'musicserver',
     );
 }
 
-/** Der Block tts der geltenden Konfiguration (vervollstaendigt, ab Werk musicserver). */
-function mo_tts()
+/** Der Block tts der geltenden Konfiguration (vervollstaendigt, ab Werk musicserver); ein ungueltiger gilt als aus, seine gueltigen Eintraege bleiben. */
+function mo_tts($cfg = null)
 {
-    $cfg = mo_config();
-    return $cfg['tts'];
+    if ($cfg === null) { $cfg = mo_config(); }
+    list($t) = ansage_unbekannte_verwerfen(isset($cfg['tts']) && is_array($cfg['tts']) ? $cfg['tts'] : array());
+    $t += array('mode' => 'musicserver');
+    $b = ansage_block_oder_aus($t, mo_ansage_modi());
+    $l = ansage_block_mangel();
+    if ($l && $l['block'] === null) {
+        foreach ($t as $s => $w) { if ($s !== 'mode' && !isset($l['ungueltig']['tts.' . $s])) { $b[$s] = $w; } }
+    }
+    return $b;
 }
 
 /**
@@ -3258,7 +3593,7 @@ function mo_tts()
  */
 function mo_pruef_ansage(array $cfg, $offen)
 {
-    list($st, $html) = ansage_pruefzeile($cfg['tts'], (bool) $offen, mo_ansage_k());
+    list($st, $html) = ansage_pruefzeile(mo_ansage_pruefblock($cfg), (bool) $offen, mo_ansage_k());
     if (empty($cfg['notify']['audio'])) {
         return array(2, mw_e(mo_t('TEXT.PRUEF_ANSAGE_AUS')) . ' ' . $html);
     }
@@ -3298,39 +3633,121 @@ function mo_meldeflags($dev = 1)
     );
 }
 
+/**
+ * Was je Maeher schon gemeldet ist: fehler (zuletzt gemessener Code 7 oder 8, sonst 0), gesagt (derselbe Code, solange die
+ * Meldung eingeschaltet ist), seit (Beginn dieser Stoerung), akku und messer (Tag der Meldung), still (Anlaesse, die noch auf
+ * keinem Weg hinausgingen). Diese gelten, wenn der Haken unter "Meldungen" oder der von SignalBot gesetzt ist; lox: dasselbe fuer
+ * Loxone (ann_<n>), nur mit dem Haken unter "Meldungen".
+ * Im Datenordner, damit es Neustart und Update uebersteht. Ohne die Datei gelten die Merker der Vorfassung aus dem Zwischenordner.
+ */
+function mo_gemeldet_datei($n) { return mo_paths()['datadir'] . '/gemeldet_' . (int) $n . '.json'; }
+
+function mo_gemeldet_lesen($n)
+{
+    $n = (int) $n;
+    $d = json_decode(meld_merker_lesen(mo_gemeldet_datei($n)), true);
+    if (!$d || !is_array($d)) {
+        $ev = mo_json_lesen(mo_tmpdir() . '/ev_' . $n . '.json');
+        $d = array('fehler' => isset($ev['code']) ? $ev['code'] : 0);
+        if (empty(mo_config()['notify']['fehler'])) { $d['gesagt'] = 0; }
+        foreach (array('akku', 'messer') as $k) {
+            $d[$k] = is_file(mo_tmpdir() . '/' . $k . '_' . $n . '_' . date('Ymd')) ? date('Ymd') : '';
+        }
+    }
+    $fehler = isset($d['fehler']) && in_array((int) $d['fehler'], array(7, 8), true) ? (int) $d['fehler'] : 0;
+    $gesagt = isset($d['gesagt']) ? (int) $d['gesagt'] : $fehler;
+    $tag = function ($k, $q) { return isset($q[$k]) && is_string($q[$k]) ? $q[$k] : ''; };
+    $lox = isset($d['lox']) && is_array($d['lox']) ? $d['lox'] : array('fehler' => $gesagt) + $d;     // bis 1.1.45 gab es nur diesen Weg
+    return array('fehler' => $fehler, 'gesagt' => $gesagt, 'seit' => isset($d['seit']) ? (int) $d['seit'] : 0,
+                 'still' => isset($d['still']) && is_array($d['still']) ? array_values(array_filter($d['still'], 'is_string')) : array(),
+                 'akku' => $tag('akku', $d), 'messer' => $tag('messer', $d),
+                 'lox' => array('fehler' => isset($lox['fehler']) ? (int) $lox['fehler'] : 0, 'akku' => $tag('akku', $lox), 'messer' => $tag('messer', $lox)));
+}
+
+/** Schreibt nur bei einer Aenderung; danach sind die Merker der Vorfassung weg. */
+function mo_gemeldet_schreiben($n, array $neu, array $alt)
+{
+    $n = (int) $n;
+    $f = mo_gemeldet_datei($n);
+    if ($neu === $alt && is_file($f)) { return; }
+    if (meld_merker_schreiben($f, (string) json_encode($neu)) !== 'daten') {
+        mo_log_if_changed('gemeldet_' . $n, 'Merker der Meldungen nicht geschrieben: Rechte und Platz im Datenordner pruefen.');
+        return;
+    }
+    foreach (array_merge(glob(mo_tmpdir() . '/akku_' . $n . '_*') ?: array(), glob(mo_tmpdir() . '/messer_' . $n . '_*') ?: array()) as $g) { @unlink($g); }
+}
+
 /** Cron: Ereignisse erkennen und melden. */
 function mo_events_check() {
     $cfg = mo_config();
     foreach (mo_mowers() as $n => $mw) {
         $st = mo_state($n);
+        if (!mo_noch_da($n, $mw)) { continue; }
         $f = mo_tmpdir() . '/ev_' . $n . '.json';
         $prev = is_file($f) ? (json_decode((string) file_get_contents($f), true) ?: array()) : array();
         $pcode = isset($prev['code']) ? (int) $prev['code'] : -99;
         $maeh_start = isset($prev['maeh_start']) ? (int) $prev['maeh_start'] : 0;
+        $maeh_ts = isset($prev['maeh_ts']) ? (int) $prev['maeh_ts'] : 0;
+        $gewollt = function ($a) use ($cfg) { return !empty($cfg['notify'][$a]) || meld_anlass_an(mo_meld_block($cfg), $a); };
+        $gem_alt = mo_gemeldet_lesen($n);
+        $gem = $gem_alt;
+        $gem['seit'] = min($gem['seit'], time());     // Uhr zurueckgestellt
+        if ($st['code'] > 0) {
+            $gem['fehler'] = in_array($st['code'], array(7, 8), true) ? $st['code'] : 0;
+            // ausgeschaltet bleibt gemeldet, was gemeldet ist, solange dieselbe Stoerung anhaelt
+            $gem['gesagt'] = $gewollt('fehler') || $gem_alt['gesagt'] === $gem['fehler'] ? $gem['fehler'] : 0;
+            $gem['lox']['fehler'] = !empty($cfg['notify']['fehler']) || $gem_alt['lox']['fehler'] === $gem['fehler'] ? $gem['fehler'] : 0;
+        }
         $meldungen = array();
+        $mo_legen = array();
+        /* $stand wie bei meld_nachholen(), $seit: Beginn der Stoerung. Merkt sich, was besteht und auf keinem Weg gemeldet wurde. Rueckgabe:
+         * womit der Eintrag jetzt noch einmal zu legen ist, null = gar nicht. */
+        $nachtrag = function ($a, $stand, $seit) use (&$gem, $gem_alt, $cfg, $n) {
+            $will = mo_meld_will($a, $cfg);
+            $war = in_array($a, $gem_alt['still'], true);
+            $gem['still'] = array_values(array_diff($gem['still'], array($a)));
+            $raus = strpos(meld_seither($a . '|' . $n, $seit, mo_paths()['datadir']), 'm') !== false
+                || !empty($cfg['notify']['audio']) && ansage_gesprochen($a . '|' . $n, $seit, mo_tts(), mo_ansage_k());
+            if ($stand > 0 && !$will && ($war || !$raus)) { $gem['still'][] = $a; }
+            $offen = $stand === 1 && $will && $war;
+            $weg = mo_meld_nachholen($a . '|' . $n, in_array($a, $gem['still'], true) ? 0 : ($offen ? 2 : $stand), time());
+            return $offen ? array() : ($weg !== '' ? array('weg' => $weg) : null);
+        };
+        /* $neu: auf dem gemeinsamen Weg neu, $lox: fuer Loxone neu (etwa weil der Haken unter "Meldungen" erst jetzt gesetzt ist), $nach: aus $nachtrag. */
+        $melden = function ($a, $satz, $neu, $lox, $nach) use (&$meldungen, &$mo_legen) {
+            if ($neu) { $mo_legen[$a] = array('text' => $satz); } elseif ($nach !== null) { $mo_legen[$a] = array('text' => $satz) + $nach; }
+            if (!$lox) { return; }
+            $meldungen[$a] = $satz;
+            if (!isset($mo_legen[$a])) { $mo_legen[$a] = array('text' => $satz, 'weg' => 'a'); }
+            elseif (isset($mo_legen[$a]['weg']) && strpos($mo_legen[$a]['weg'], 'a') === false) { $mo_legen[$a]['weg'] .= 'a'; }
+        };
         // Fehler (Statuswechsel nach 7 oder Schleifensignal verloren)
-        if (in_array($st['code'], array(7, 8), true) && $pcode !== $st['code']) {
+        $neu = $gem['fehler'] !== 0 && $gem['fehler'] !== $gem_alt['fehler'];
+        $stoertext = 'Achtung: ' . $st['name'] . ' meldet '
+                   . ($st['code'] === 8 ? 'Schleifensignal verloren' : 'einen Fehler')
+                   . ($st['fehlertext'] !== '' ? ': ' . $st['fehlertext'] : '.');
+        /* Ohne Antwort (-1) und ohne ermittelten Status (0) ist nicht bekannt, ob die Stoerung anhaelt: Dann bleibt es, wie es war. */
+        $jetzt = $gem['gesagt'] !== 0 && $gem['gesagt'] !== $gem_alt['gesagt'];
+        $lox = $gem['lox']['fehler'] !== 0 && $gem['lox']['fehler'] !== $gem_alt['lox']['fehler'];
+        if ($jetzt) { $gem['seit'] = time(); }
+        $nach = $st['code'] > 0 ? $nachtrag('fehler', $gem['gesagt'] === 0 ? 0 : ($jetzt ? 2 : 1), $gem['seit']) : null;
+        $melden('fehler', $stoertext, $jetzt, $lox, $nach);
+        if ($neu) {
             /* C6: der WECHSEL wird vermerkt, nicht jeder Durchlauf - sonst
              * stuenden bei einem Dauerfehler minuetlich neue Eintraege da.
              * Das geschieht unabhaengig vom Meldehaken: der Haken steuert,
              * ob jemand benachrichtigt wird, nicht ob es aufgeschrieben wird. */
             mo_fehler_vermerken($st['name'], $st['code'],
                 $st['fehlertext'] !== '' ? $st['fehlertext']
-                                         : ($st['code'] === 8 ? 'Schleifensignal verloren' : 'Fehler'));
-            if (!empty($cfg['notify']['fehler'])) {
-                $meldungen['fehler'] = 'Achtung: ' . $st['name'] . ' meldet '
-                         . ($st['code'] === 8 ? 'Schleifensignal verloren' : 'einen Fehler')
-                         . ($st['fehlertext'] !== '' ? ': ' . $st['fehlertext'] : '.');
-            }
+                                         : ($st['code'] === 8 ? 'Schleifensignal verloren' : 'Fehler'), $mw['ip']);
         }
         /* Maehen beendet (von "maeht" zurueck in die Station).
          *
          * C5: die Dauer wird SELBST gemessen, nicht aus $st['dauer']
-         * genommen. Das Feld traegt die Laufzeit des LAUFENDEN Einsatzes;
-         * was es meldet, sobald der Einsatz vorbei ist, ist nicht gemessen -
-         * und eine Zahl, die richtig aussieht und geraten ist, gehoert nicht
-         * in eine Statistik. Gemessen wird zwischen dem ersten und dem
-         * letzten Durchlauf mit Code 2. */
+         * genommen: das Feld traegt die Dauer des AKTUELLEN Zustands (am Geraet
+         * gemessen 28.12.2026), nach dem Ende also die des Parkens. Gemessen wird
+         * zwischen dem ersten und dem letzten Durchlauf mit Code 2; war der Maeher
+         * am Ende nicht zu erreichen, zaehlt die Luecke nicht mit. */
         /* A21 (05.09.2026, am Wortlaut gemessen): bis 1.1.3 verlangte der
          * Endezweig, dass der NAECHSTE gesehene Code 1, 3 oder 4 ist. Die
          * Statustabelle dieser Datei kennt aber auch 5 (sucht), 6 (Abschluss
@@ -3346,49 +3763,49 @@ function mo_events_check() {
          * mehr maeht - solange ueberhaupt gemessen wurde. Bei -1 (keine
          * Verbindung) wissen wir nichts und lassen die Uhr laufen. */
         if ($st['code'] === 2 && $maeh_start === 0) { $maeh_start = time(); }
+        if ($st['code'] === 2 || ($st['code'] === 5 && $pcode === 2)) { $maeh_ts = time(); }
         /* Eine stehengebliebene Uhr wird verworfen, statt irgendwann eine
          * Laufzeit von Tagen in die Statistik zu schreiben. */
-        if ($maeh_start > 0 && time() - $maeh_start > 86400) { $maeh_start = 0; }
+        if ($maeh_start > 0 && max($maeh_ts, $maeh_ts > 0 ? 0 : time()) - $maeh_start > 86400) { $maeh_start = 0; }
         if ($pcode === 2 && $st['code'] !== 2 && $st['code'] !== 5 && $st['code'] >= 0) {
-            $min = ($maeh_start > 0) ? (int) round((time() - $maeh_start) / 60) : 0;
-            if ($min <= 0 && (int) $st['dauer'] > 0) { $min = (int) $st['dauer']; }
+            $ende = $maeh_ts > 0 && time() - $maeh_ts > 180 ? $maeh_ts : time();
+            $min = ($maeh_start > 0) ? max(0, (int) round(($ende - $maeh_start) / 60)) : 0;
             /* 1.1.31 (MO-1): die Uhr geht immer zurueck (A21), "fertig" und der Einsatzzaehler nur beim regulaeren Ende:
              * 1 parkt, 3 sucht die Station, 4 laedt, 6 Abschluss, 17 schlaeft. Bis 1.1.30 hiess es bei 2 -> 7, 2 -> 8,
              * 2 -> 16 und 2 -> 0 zugleich "meldet einen Fehler" und "ist mit dem Maehen fertig", und der abgebrochene
              * Lauf zaehlte als Einsatz. Code 5 (sucht) ist kein Ende: der Merker bleibt auf 2, die Uhr laeuft, das
              * Ende zaehlt beim naechsten Code (2 -> 5 -> 3). */
             if (in_array($st['code'], array(1, 3, 4, 6, 17), true)) {
-                mo_stat_einsatz($min);
-                if (!empty($cfg['notify']['fertig'])) {
-                    $meldungen['fertig'] = $st['name'] . ' ist mit dem Maehen fertig.'
-                             . ($min > 0 ? ' Laufzeit ' . $min . ' Minuten.' : '');
+                mo_stat_einsatz($min, $n);
+                if ($gewollt('fertig')) {
+                    $melden('fertig', $st['name'] . ' ist mit dem Maehen fertig.' . ($min > 0 ? ' Laufzeit ' . $min . ' Minuten.' : ''),
+                        true, !empty($cfg['notify']['fertig']), null);
                 }
             }
             $maeh_start = 0;
         }
-        // Akku schwach ausserhalb der Ladung
-        if (!empty($cfg['notify']['akku']) && $st['batterie'] > 0 && $st['batterie'] < 20
-            && !in_array($st['code'], array(4, 3), true)) {
-            $af = mo_tmpdir() . '/akku_' . $n . '_' . date('Ymd');
-            if (!is_file($af)) {
-                @file_put_contents($af, '1');
-                $meldungen['akku'] = $st['name'] . ': Akku nur noch ' . (int) $st['batterie'] . ' Prozent.';
-            }
+        // Akku schwach ausserhalb der Ladung und Messerwechsel faellig: hoechstens einmal am Tag. messer_warn -1 = unbekannt (1.1.24)
+        $heute = date('Ymd');
+        $taeglich = array(
+            'akku' => array(($st['batterie'] > 0 || ($st['batterie'] === 0 && $st['code'] > 0)) && $st['batterie'] < 20 && !in_array($st['code'], array(4, 3), true),
+                $st['name'] . ': Akku nur noch ' . (int) $st['batterie'] . ' Prozent.'),
+            'messer' => array((int) $st['messer_warn'] === 1,
+                $st['name'] . ': Messerwechsel faellig - seit dem letzten Wechsel sind '
+                    . max(0, (int) $st['stunden'] - (int) $mw['blade_base']) . ' Betriebsstunden vergangen.'));
+        foreach ($taeglich as $a => $t) {
+            if (!$t[0] || !$gewollt($a)) { continue; }
+            $jetzt = $gem[$a] !== $heute;
+            $lox = !empty($cfg['notify'][$a]) && $gem['lox'][$a] !== $heute;
+            $melden($a, $t[1], $jetzt, $lox, $nachtrag($a, $jetzt ? 2 : 1, strtotime(date('Y-m-d'))));
+            $gem[$a] = $heute;
+            if ($lox) { $gem['lox'][$a] = $heute; }
         }
-        // Messerwechsel faellig (hoechstens einmal taeglich)
-        if (!empty($cfg['notify']['messer']) && (int) $st['messer_warn'] === 1) {   // -1 = unbekannt (1.1.24)
-            $mf = mo_tmpdir() . '/messer_' . $n . '_' . date('Ymd');
-            if (!is_file($mf)) {
-                @file_put_contents($mf, '1');
-                $meldungen['messer'] = $st['name'] . ': Messerwechsel faellig - seit dem letzten Wechsel sind '
-                         . max(0, (int) $st['stunden'] - (int) $mw['blade_base']) . ' Betriebsstunden vergangen.';
-            }
-        }
+        mo_gemeldet_schreiben($n, $gem, $gem_alt);
         /* A20 (05.09.2026, am Wortlaut gemessen): bis 1.1.3 wies jeder der
          * vier Zweige $meldung ZU, statt anzuhaengen - der spaetere gewann.
          * Traten Fehler und schwacher Akku im selben Durchlauf auf, ging die
-         * Fehlermeldung verloren. Entscheidend: die Merkerdateien (akku_,
-         * messer_) werden VOR der Zuweisung angelegt, die unterdrueckte
+         * Fehlermeldung verloren. Entscheidend: die Tagesmerker (akku,
+         * messer) werden VOR der Zuweisung gesetzt, die unterdrueckte
          * Meldung wurde an diesem Tag also auch nicht wiederholt. */
         if ($meldungen) {
             $meldung = implode(' ', $meldungen);
@@ -3398,14 +3815,12 @@ function mo_events_check() {
              * der Ansagetext - ins Protokoll kommen nur die Anlaesse und seine Laenge. Der Satz
              * selbst steht weiter in anntext_<n> (Zwischenordner). */
             mo_log('Meldung: ' . implode(', ', array_keys($meldungen)) . ' (' . ansage_zeichen($meldung) . ' Zeichen)');
-            if (!empty($cfg['notify']['audio']) || mo_meld_aktiv($cfg)) {     /* 1.1.27: je Anlass ein Eintrag (Sperre, Nachtruhe aus dem Stamm), gesprochen in einem eigenen Vorgang; 1.1.41: auch fuer die Meldung an SignalBot */
-                $mo_legen = array();
-                foreach ($meldungen as $mo_ma => $mo_mt) {
-                    $mo_legen[] = array('schluessel' => $mo_ma . '|' . $n, 'text' => ($mo_legen ? '' : 'Hallo! ') . $mo_mt);
-                }
-                mo_ansage_token_pflegen($cfg);
-                mo_ansage_legen($mo_legen);
-            }
+        }
+        if ($mo_legen && (!empty($cfg['notify']['audio']) || mo_meld_aktiv($cfg))) {     /* 1.1.27: je Anlass ein Eintrag (Sperre, Nachtruhe aus dem Stamm), gesprochen in einem eigenen Vorgang; 1.1.41: auch fuer die Meldung an SignalBot */
+            $l = array();
+            foreach ($mo_legen as $mo_ma => $e) { $l[] = array('schluessel' => $mo_ma . '|' . $n, 'text' => ($l ? '' : 'Hallo! ') . $e['text']) + $e; }
+            mo_ansage_token_pflegen($cfg);
+            mo_ansage_legen($l);
         }
         /* A3 (06.09.2026, gemessen): bis 1.1.5 wurde hier auch der Fehlwert
          * -1 gespeichert. Vier Cron-Laeufe (parkt, maeht, Abriss, parkt):
@@ -3415,12 +3830,7 @@ function mo_events_check() {
          * lassen die Uhr laufen" - dann darf die -1 auch den zuletzt
          * GEMESSENEN Code nicht ueberschreiben. */
         mo_write_json($f, array('code' => (($st['code'] >= 0 && !($st['code'] === 5 && $pcode === 2)) ? $st['code'] : $pcode),
-                                'ts' => time(), 'maeh_start' => $maeh_start));
-    }
-    foreach (array('messer_', 'akku_') as $pre) {
-        foreach (glob(mo_tmpdir() . '/' . $pre . '*') ?: array() as $g) {
-            if (substr(basename($g), -8) !== date('Ymd')) { @unlink($g); }
-        }
+                                'ts' => time(), 'maeh_start' => $maeh_start, 'maeh_ts' => $maeh_ts));
     }
 }
 
@@ -3579,7 +3989,7 @@ function mo_felder() {
         'LAEDT'      => array(0, -1, 1,   '',    '1 = lädt gerade', '-1 = nicht bekannt'),
         'FEHLER'     => array(1, 0, 10000,'',    'Fehlercode (0 = kein Fehler)'),
         'STUNDEN'    => array(1, -1, 100000,'h', 'Mähstunden gesamt', '-1 = nicht bekannt'),
-        'DAUER'      => array(1, -1, 10000,'min','Dauer des laufenden Einsatzes', '-1 = nicht bekannt'),
+        'DAUER'      => array(1, -1, 10000,'min','Dauer des aktuellen Zustands', 'mäht, lädt, parkt ...; beginnt bei jedem Wechsel neu; -1 = nicht bekannt'),
         'MESSER'     => array(1, -1, 10000,'h',  'Messer: Reststunden',
                               'bis zum Wechsel, -1 = nicht bekannt'),
         'MESSERWARN' => array(0, -1, 1,   '',    '1 = Messerwechsel fällig', '-1 = nicht bekannt'),
@@ -3605,10 +4015,10 @@ function mo_felder() {
     /* Gruppe 2 / MQTT (1.1.24, Entwurf rb E4): die vier Statistikfelder stehen IMMER in der Vorlage (MinVal -1);
      * ohne den Haken "Einsaetze und Maehdauer mitzaehlen" senden sie -1. $cfg bleibt fuer die Bauform stehen. */
     unset($cfg);
-    $f['EINSHEUTE'] = array(1, -1, 99,    '',    'Abgeschlossene Maeheinsaetze heute', '-1 = Statistik im Plugin aus');
-    $f['MINHEUTE']  = array(1, -1, 10000, 'min', 'Maehdauer heute', '-1 = Statistik im Plugin aus');
-    $f['EINSWOCHE'] = array(1, -1, 999,   '',    'Abgeschlossene Maeheinsaetze diese Woche', '-1 = Statistik im Plugin aus');
-    $f['MINWOCHE']  = array(1, -1, 100000,'min', 'Maehdauer diese Woche', '-1 = Statistik im Plugin aus');
+    $f['EINSHEUTE'] = array(1, -1, 99,    '',    'Abgeschlossene Mäheinsätze heute', '-1 = Statistik im Plugin aus');
+    $f['MINHEUTE']  = array(1, -1, 10000, 'min', 'Mähdauer heute', '-1 = Statistik im Plugin aus');
+    $f['EINSWOCHE'] = array(1, -1, 999,   '',    'Abgeschlossene Mäheinsätze diese Woche', '-1 = Statistik im Plugin aus');
+    $f['MINWOCHE']  = array(1, -1, 100000,'min', 'Mähdauer diese Woche', '-1 = Statistik im Plugin aus');
     return $f;
 }
 /** Gepruefter PHP-Nachbau des LoxoneTemplateBuilder - Attributreihenfolge,
@@ -3885,9 +4295,10 @@ function mo_flash_lesen()
  * Der Schreibweg ist der, den die Linie ohnehin benutzt - hier wird kein
  * Verhalten geaendert, nur ein vorhandenes zusammengefasst.
  */
-function mo_config_speichern($cfg, $leeren = true)
+function mo_config_speichern($cfg, $lade_behalten = true, $leeren = true)
 {
     $p = mo_paths();
+    if ($lade_behalten && is_array($cfg)) { $cfg = mo_lade_behalten($cfg); }
     $js = json_encode($cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE
                             | JSON_UNESCAPED_SLASHES);
     if ($js === false) {
@@ -3897,7 +4308,9 @@ function mo_config_speichern($cfg, $leeren = true)
     /* A18: is_dir() davor - dieselbe Bauart wie in mo_config(). Ohne die
      * Wache steht in jedem Prueflauf unter PHP 7.4 "mkdir(): File exists". */
     if (!is_dir(dirname($p['config']))) { @mkdir(dirname($p['config']), 0775, true); }
+    $vorher = mo_mowers();
     if (!mo_write_atomic($p['config'], $js, 0600)) { return false; }
+    mo_umziehen($vorher, mo_mowers());
 
     /* A6 (26.08.2026): zwei Dinge, die bis 1.0.13 an dieser Stelle fehlten
      * und deshalb bei jedem Aufrufer einzeln vergessen werden konnten.
@@ -3917,6 +4330,203 @@ function mo_config_speichern($cfg, $leeren = true)
     mo_zweitschrift_schreiben($cfg);
     if ($leeren) { foreach (glob(mo_tmpdir() . '/state_*.json') ?: array() as $g) { @unlink($g); } }
     return true;
+}
+
+/**
+ * Welcher Maeher steht nach dem Speichern wo? Neue Nummer => alte Nummer. Der Reihe nach: Name und Adresse gleich; Nummer und Name;
+ * Nummer und Adresse, wenn alle Adressen dieselben blieben (dann sind Namen berichtigt); Name; Adresse. Ein Name zaehlt fuer sich nur,
+ * wenn er eingetragen ist und vorher wie nachher genau einmal vorkommt.
+ */
+function mo_zuordnung(array $vorher, array $nachher)
+{
+    $v = array_count_values(array_column($vorher, 'name'));
+    $h = array_count_values(array_column($nachher, 'name'));
+    $einmal = function ($n, $m) use ($v, $h) { return $m['name'] !== 'Rasenmaeher ' . $n && isset($v[$m['name']]) && $v[$m['name']] === 1 && $h[$m['name']] === 1; };
+    $ip = function ($x, $y) { return strtolower($x['ip']) === strtolower($y['ip']); };
+    $name = function ($x, $y) { return $x['name'] === $y['name']; };
+    $gleich = count($vorher) === count($nachher);
+    $adr = function ($l) { $x = array_map('strtolower', array_column($l, 'ip')); sort($x, SORT_STRING); return $x; };
+    $fest = $adr($vorher) === $adr($nachher);
+    $karte = array();
+    foreach (array(
+        function ($n, $a, $m, $w) use ($ip, $name) { return $name($m, $w) && $ip($m, $w); },
+        function ($n, $a, $m, $w) use ($name, $einmal) { return $n === $a && $name($m, $w) && $einmal($n, $m); },
+        function ($n, $a, $m, $w) use ($ip, $fest) { return $fest && $n === $a && $ip($m, $w); },
+        function ($n, $a, $m, $w) use ($name, $einmal) { return $name($m, $w) && $einmal($n, $m); },
+        function ($n, $a, $m, $w) use ($ip) { return $ip($m, $w); },
+        function ($n, $a, $m, $w) use ($name, $gleich) { return $n === $a && $name($m, $w) && $gleich; }) as $passt) {
+        foreach ($nachher as $n => $m) {
+            foreach (isset($karte[$n]) ? array() : $vorher as $a => $w) {
+                if (!in_array($a, $karte, true) && $passt($n, $a, $m, $w)) { $karte[$n] = $a; break; }
+            }
+        }
+    }
+    return $karte;
+}
+
+/** Was zu einem Maeher gehoert, geht mit ihm an seine neue Nummer und Adresse; was einem ausgetragenen gehoerte, bekommt kein anderer. */
+function mo_umziehen(array $vorher, array $nachher)
+{
+    $karte = mo_zuordnung($vorher, $nachher);
+    $um = array();
+    foreach ($karte as $n => $a) {
+        $x = $vorher[$a]['ip'];
+        if (!isset($um[$x]) || $um[$x] !== $x) { $um[$x] = $nachher[$n]['ip']; }
+    }
+    if (array_diff_assoc($um, array_combine(array_keys($um), array_keys($um)) ?: array())) { mo_adressen_umziehen($um); }
+    $stand = array();
+    $lauf = array();
+    foreach ($vorher as $a => $m) {
+        $stand[$a] = json_encode(mo_gemeldet_lesen($a));
+        $lauf[$a] = mo_json_lesen(mo_tmpdir() . '/ev_' . $a . '.json');
+    }
+    $weg = function (array $l) { foreach ($l as $f) { if (is_file(mo_tmpdir() . '/' . $f)) { @unlink(mo_tmpdir() . '/' . $f); } } };
+    foreach ($vorher + $nachher as $n => $m) {
+        $a = isset($karte[$n]) ? $karte[$n] : 0;
+        if ($a === $n && $vorher[$n]['ip'] === $nachher[$n]['ip']) { continue; }
+        $weg(array('gleichwert_' . $n . '.json', 'stumm_' . $n, 'klima_' . $n));
+        if ($a === $n) { continue; }
+        meld_merker_schreiben(mo_gemeldet_datei($n), $a ? $stand[$a] : '');
+        $weg(array('ev_' . $n . '.json', 'ann_' . $n, 'anntext_' . $n));
+        if ($a && $lauf[$a]) { mo_write_json(mo_tmpdir() . '/ev_' . $n . '.json', $lauf[$a]); }
+    }
+    $von = array();
+    $nach = array();
+    foreach ($vorher as $a => $m) { $von[$a] = 'm' . $a; }
+    foreach ($nachher as $n => $m) { $nach[$n] = isset($karte[$n]) ? 'm' . $karte[$n] : 'neu' . $n; }
+    meld_umziehen($von, $nach, mo_ansage_k());
+    if ($von !== $nach) {
+        $l = mo_lauf_lesen();
+        $gut = array();
+        foreach ($karte as $n => $a) { if (isset($l['gut'][$a])) { $gut[$n] = $l['gut'][$a]; } }
+        meld_merker_schreiben(mo_lauf_datei(), (string) json_encode(array('gut' => $gut) + $l));
+    }
+}
+
+/** $um: alte Adresse => neue. Statistik, Fehlerliste, Verlauf und Zeitplan ziehen in einem Zug um; was unter einer neuen Adresse noch von einem frueheren Maeher liegt, weicht. */
+function mo_adressen_umziehen(array $um)
+{
+    $neu = function ($ip) use ($um) { return isset($um[$ip]) ? $um[$ip] : (in_array((string) $ip, $um, true) ? null : (string) $ip); };
+    $d = mo_json_lesen(mo_stat_datei());
+    if (isset($d['je']) && is_array($d['je'])) {
+        $je = array();
+        foreach ($d['je'] as $ip => $x) { $je[$neu($ip) === null ? '-' : $neu($ip)] = $x; }
+        if ($je !== $d['je']) { mo_write_json(mo_stat_datei(), array('je' => $je) + $d); }
+    }
+    $l = mo_fehler_liste();
+    $vor = $l;
+    foreach ($l as $i => $e) {
+        if (isset($e['ip']) && is_string($e['ip']) && $e['ip'] !== '') { $l[$i]['ip'] = $neu($e['ip']) === null ? '-' : $neu($e['ip']); }
+    }
+    if ($l !== $vor) { mo_write_json(mo_fehler_datei(), $l); }
+    foreach (array('verlauf', 'zeitplan') as $art) {
+        $inhalt = array();
+        foreach ($um as $a => $b) {
+            if ((string) $a !== $b && is_file(mo_ram_datei($art, $a))) { $inhalt[$b] = file_get_contents(mo_ram_datei($art, $a)); }
+        }
+        foreach ($um as $a => $b) {
+            if ((string) $a === $b) { continue; }
+            foreach (array($a, $b) as $x) { if (is_file(mo_ram_datei($art, $x))) { @unlink(mo_ram_datei($art, $x)); } }
+        }
+        foreach ($inhalt as $b => $x) { mo_write_atomic(mo_ram_datei($art, $b), $x); }
+    }
+}
+
+/* ---------------- Lade-Beanstandungen (Regeln/05, Sicherungsmodul 1.3.0) ----------------
+ * Ein gespeicherter Wert, der im Betrieb nicht so gilt, wie er in mower.json steht, wird gemeldet (Reiter Test, gelber
+ * Kasten, einmal im Protokoll) und nie in die Datei zurueckgeschrieben. */
+
+/** Die rohen Werte von mower.json, null = keine lesbare Datei. Schreibt nichts. */
+function mo_lade_roh()
+{
+    $f = mo_paths()['config'];
+    clearstatcache(true, $f);
+    $d = is_file($f) ? json_decode((string) @file_get_contents($f), true) : null;
+    return is_array($d) ? $d : null;
+}
+
+function mo_lade_b($maskiert = true)
+{
+    $b = mo_sicherung_beschreibung();
+    $b['geheim'] = array_merge(array('mowers[].pass'), array_map(function ($n) { return 'tts.' . $n; }, ansage_geheim()));
+    $b['e'] = $maskiert ? 'mw_e' : function ($s) { return (string) $s; };
+    $b['pruefen'] = function ($k, $w) { return mo_sicherung_wert($k, $w, false)[1]; };
+    $d = mo_lade_roh();
+    if (isset($d['tts']) && !is_array($d['tts'])) { $b['geheim'][] = 'tts'; }
+    foreach (isset($d['mowers']) ? (array) $d['mowers'] : array() as $i => $m) {     // keine Liste flacher Eintraege: wo das Kennwort steht, ist offen
+        if (!is_int($i) || !is_array($m) || array_filter($m, 'is_array') || array_diff_key($m, array_flip(array('name', 'ip', 'user', 'pass', 'blade_hours', 'blade_base')))
+            || strpos((string) (isset($m['ip']) ? $m['ip'] : ''), '@') !== false) { $b['geheim'][] = 'mowers'; break; }
+    }
+    return $b;
+}
+
+/** Der Stand, wie er im Betrieb gilt. */
+function mo_lade_verwendet($cfg = null)
+{
+    $z = null;
+    if (!is_array($cfg)) { $cfg = mo_config($z, false); }
+    $cfg['tts'] = mo_tts($cfg);
+    $cfg['meldung'] = mo_meld_block($cfg);
+    $cfg['ansage_regeln'] = mo_ansage_regeln($cfg);
+    list($cfg['schaubild']) = schaubild_block($cfg['schaubild']);
+    $gr = mo_grenzen();
+    foreach ($cfg['mowers'] as $i => $m) {
+        foreach (array('blade_hours', 'blade_base') as $k) {
+            if (is_array($m) && isset($m[$k]) && $m[$k] !== '') { $cfg['mowers'][$i][$k] = mo_zahl_sicher($m[$k], $gr[$k], $cfg[$k]); }
+        }
+    }
+    return $cfg;
+}
+
+function mo_lade_beanstandungen($cfg = null, $maskiert = true)
+{
+    $d = mo_lade_roh();
+    return $d === null ? array() : sicherung_lade_beanstandungen(mo_lade_b($maskiert), $d, mo_lade_verwendet($cfg));
+}
+
+/** Vor dem Schreiben: jedes beanstandete Feld, das $cfg nicht geaendert hat, bekommt seinen Dateiwert zurueck. */
+function mo_lade_behalten(array $cfg)
+{
+    $d = mo_lade_roh();
+    if ($d === null) { return $cfg; }
+    $v = mo_lade_verwendet();
+    $tts = isset($cfg['tts']) ? $cfg['tts'] : null;
+    list($cfg, ) = sicherung_lade_behalten($cfg, $d, $v, sicherung_lade_beanstandungen(mo_lade_b(false), $d, $v));
+    if (empty($d['tts'])) { $cfg['tts'] = $tts; }
+    elseif (isset($cfg['tts']) && is_array($cfg['tts'])) { list($cfg['tts']) = ansage_vervollstaendigen($cfg['tts'], 'musicserver'); }
+    return $cfg;
+}
+
+/** Knopf "Angezeigte Werte uebernehmen": array(neuer Stand, uebernommene Felder, Felder, in denen der gespeicherte Wert schon gilt). */
+function mo_lade_uebernehmen(array $d)
+{
+    $v = mo_lade_verwendet();
+    $l = sicherung_lade_beanstandungen(mo_lade_b(false), $d, $v);
+    $gleich = array_filter($l, function ($x) use ($d, $v) {
+        return is_array($x['pfad']) && sicherung_lade_gleich_tief(sicherung_pfad_holen($d, $x['pfad'])[1], sicherung_pfad_holen($v, $x['pfad'])[1]);
+    });
+    list($neu, $namen) = sicherung_lade_uebernehmen_stand($d, $v, array_diff_key($l, $gleich));
+    return array($neu, $namen, array_values(array_column($gleich, 'feld')));
+}
+
+/** Einmal je Aenderung ins Protokoll (nur Namen und Gruende, nie Werte). */
+function mo_lade_melden(array $beanst)
+{
+    $d = mo_paths()['datadir'];
+    if (!is_dir($d)) { return; }
+    $f = $d . '/lade_beanstandungen.merk';
+    if (is_dir($f) || !is_writable(is_file($f) ? $f : $d)) { $f = mo_tmpdir() . '/lade_beanstandungen.merk'; }
+    if (sicherung_lade_melden_faellig($beanst, $f)) { mo_log(sicherung_lade_protokollzeile($beanst)); }
+}
+
+/** Minutenlauf: fehlende Einstellungen eintragen, dann die Lade-Beanstandungen melden. Rueckgabe: die Konfiguration. */
+function mo_dienst_pflege()
+{
+    $cfg = mo_config();
+    $fehlten = mo_cfg_vervollstaendigen($cfg);
+    if ($fehlten && mo_config_speichern($cfg)) { mo_log('Konfiguration ergaenzt (Cron): ' . implode(', ', $fehlten)); }
+    mo_lade_melden(mo_lade_beanstandungen());
+    return $cfg;
 }
 
 /**
@@ -4088,7 +4698,7 @@ function mo_maeher_pruefen($m, $nr)
         }
         $bv = trim((string) $m[$bk]);
         if ($bv === '') { continue; }
-        if (preg_match('/^[0-9]{1,7}$/', $bv) !== 1
+        if (preg_match('/^[0-9]{1,7}\z/', $bv) !== 1
             || (int) $bv < $gr[0] || (int) $bv > $gr[1]) {
             $fehler($gr[2], $bk, sprintf(mo_t('TEXT.SICH_MAEHER_BLADE'), $zn, mo_nennen_e('m.' . $bk), $gr[0], $gr[1],
                 htmlspecialchars(mo_kuerzen($bv, 20), ENT_QUOTES, 'UTF-8')));
@@ -4098,8 +4708,8 @@ function mo_maeher_pruefen($m, $nr)
     }
     $ip = trim((string) $m['ip']);
     if ($ip === '' && !$liste) { return array(null, array()); }   // leere Zeile: weglassen (siehe Handler)
-    if ($ip !== '' && !preg_match('/^[\w\.\-]+$/', $ip)) {
-        $fehler('m_ip', 'ip', sprintf(mo_t('TEXT.SICH_MAEHER_IP'), $zn, htmlspecialchars($ip, ENT_QUOTES, 'UTF-8')));
+    if ($ip !== '' && !preg_match('/^[\w\.\-]+\z/', $ip)) {
+        $fehler('m_ip', 'ip', sprintf(mo_t('TEXT.SICH_MAEHER_IP'), $zn, htmlspecialchars(preg_replace('/^.*@/s', '***@', $ip), ENT_QUOTES, 'UTF-8')));
     }
     if ($liste) { return array(null, $liste); }
     return array(array('name' => trim((string) $m['name']), 'ip' => $ip,
@@ -4203,7 +4813,7 @@ function mo_wert_pruefen($k, $v)
             if ($s[0] === '/' || substr($s, -1) === '/') {
                 return array(null, array(mo_mangel('mqtt_topic', $k, sprintf(mo_t('TEXT.SICH_THEMA_RAND'), mo_nennen_e($k)))));
             }
-            if (!preg_match('#^[\w/\-]+$#', $s)) {
+            if (!preg_match('#^[\w/\-]+\z#', $s)) {
                 return array(null, array(mo_mangel('mqtt_topic', $k, sprintf(mo_t('TEXT.SICH_WERT'), mo_nennen_e($k)))));
             }
             return array($s, array());
@@ -4212,18 +4822,21 @@ function mo_wert_pruefen($k, $v)
             if (!mo_wert_taugt($v)) { return array(null, array(mo_mangel('', $k, sprintf(mo_t('TEXT.SICH_WERT'), mo_nennen_e($k))))); }
             $s = trim((string) $v);
             // Leer ist zulaessig - das geltende Token bleibt (Handler, C8).
-            if ($s !== '' && !preg_match('/^[A-Za-z0-9_\-]{8,128}$/', $s)) {
+            if ($s !== '' && !preg_match('/^[A-Za-z0-9_\-]{8,128}\z/', $s)) {
                 return array(null, array(mo_mangel('', $k, sprintf(mo_t('TEXT.SICH_WERT'), mo_nennen_e($k)))));
             }
             return array($s, array());
 
-        case 'cache_sec':    return mo_zahl_pruefen($k, $v, 5, 300);
-        case 'blade_hours':  return mo_zahl_pruefen($k, $v, 1, 2000);
-        case 'blade_base':   return mo_zahl_pruefen($k, $v, 0, 100000);
+        case 'cache_sec':
+        case 'blade_hours':
+        case 'blade_base':
         case 'mqtt_enabled':
         case 'befehle_mqtt_ein':
         case 'befehle_mqtt_steuern':
-        case 'stat_ein':     return mo_zahl_pruefen($k, $v, 0, 1);
+        case 'stat_ein':
+            $gr = mo_grenzen();
+            if (is_bool($v) && $gr[$k] === array(0, 1)) { $v = $v ? 1 : 0; }
+            return mo_zahl_pruefen($k, $v, $gr[$k][0], $gr[$k][1]);
         case 'ansage_regeln':     // 1.1.33: gegen den Stamm, wie das Zurueckspielen
             $g = '';
             $r = ansage_regeln_wert($v, $g);
@@ -4247,7 +4860,7 @@ function mo_zahl_pruefen($k, $v, $min, $max)
 {
     if (!mo_wert_taugt($v)) { return array(null, array(mo_mangel($k, $k, sprintf(mo_t('TEXT.SICH_WERT'), mo_nennen_e($k))))); }
     $s = trim((string) $v);
-    if ($s === '' || !preg_match('/^-?[0-9]+$/', $s)) {
+    if ($s === '' || !preg_match('/^-?[0-9]+\z/', $s)) {
         return array(null, array(mo_mangel($k, $k, sprintf(mo_t('TEXT.SICH_GANZZAHL'), mo_nennen_e($k), $min, $max))));
     }
     $n = (int) $s;
@@ -4389,6 +5002,16 @@ function mo_sicherung_beschreibung()
             list(, $l) = mo_sicherung_wert($k, $w);
             return $l;
         },
+        'warnung' => function ($cfg) {
+            $n = array();
+            $d = mo_lade_roh();
+            foreach (mo_lade_beanstandungen() as $x) {
+                if (!is_array($x['pfad'])) { continue; }
+                $s = sicherung_pfad_holen($cfg, $x['pfad']);
+                if ($s[0] && !sicherung_lade_gleich_tief(sicherung_pfad_holen($d, $x['pfad'])[1], $s[1])) { $n[] = $x['feld']; }
+            }
+            return $n ? array(sprintf(mo_t('TEXT.SICH_ERSETZT'), implode(', ', $n))) : array();
+        },
         'vorbereiten' => 'mo_sicherung_vorbereiten',
         'jetzt' => function () { return mo_config(); },
         't' => 'mo_t',
@@ -4403,13 +5026,13 @@ function mo_sicherung_beschreibung()
  * Rueckgabe: array(Wert in Sollform | null, Liste der Beanstandungstexte).
  * Die Texte sind fertig maskiert (mo_nennen_e()).
  */
-function mo_sicherung_wert($k, $w)
+function mo_sicherung_wert($k, $w, $neu = true)
 {
     $vorher = mo_nennform();
     mo_nennform('datei');
     list($v, $l) = mo_wert_pruefen($k, $w);
     /* 1.1.41: kein Praefix auf einem gemeinsamen Bereich unter haus/ (Regeln/07) - wie im Formular. */
-    if (!$l && $k === 'mqtt_topic' && is_string($v) && hb_bereich($v) !== '') {
+    if ($neu && !$l && $k === 'mqtt_topic' && is_string($v) && hb_bereich($v) !== '') {
         $l = array(mo_mangel('mqtt_topic', $k, mw_e(sprintf(mo_t('HAUSBEREICH.SICH_W'), hb_bereich($v)))));
     }
     mo_nennform($vorher);
@@ -4733,7 +5356,7 @@ function mo_downloadprobe($datei)
 function mo_vorlagenprobe()
 {
     $n = 0;
-    foreach (array(mo_vorlage(1), mo_vo_vorlage()) as $v) {
+    foreach (array_filter(array(mo_vorlage(1), mo_vo_vorlage(), mo_befehle_vorlage())) as $v) {
         $n++;
         $alt = libxml_use_internal_errors(true);
         $x = simplexml_load_string($v[1]);
@@ -4908,6 +5531,10 @@ function mo_selbsttest($datei, array $reiter, $test_offen = false)
         $add('PRUEF.CFG_VOLL', 1, sprintf(mo_t('TEXT.PRUEF_CFG_VOLL'), $lage['anzahl']));
     }
 
+    $mo_lb = mo_lade_b(true);
+    $mo_la = mo_lade_beanstandungen($cfg);
+    $add('SICHERUNG.K_LADE_FRAGE', $mo_la ? 0 : 1, $mo_la ? implode(' ', sicherung_lade_saetze($mo_lb, $mo_la)) : mw_e(sicherung_t('K_LADE_KEINE', $mo_lb)));
+
     // --- Maeher
     $liste = mo_mowers();
     if (!$liste) {
@@ -4942,6 +5569,9 @@ function mo_selbsttest($datei, array $reiter, $test_offen = false)
         $add('PRUEF.CRON', 1, sprintf(mo_t('TEXT.PRUEF_CRON_JA'), $alter, (int) $lauf['zaehler']));
     }
 
+    list($ok, $txt) = mo_pruef_verlauf();                $add('PRUEF.VERLAUF', $ok, $txt);
+    list($ok, $txt) = mo_pruef_zeitplan();               $add('PRUEF.ZEITPLAN', $ok, $txt);
+
     // --- Aktionstoken
     $add('PRUEF.TOKEN', trim((string) $cfg['aktionstoken']) !== '' ? 1 : 0,
          trim((string) $cfg['aktionstoken']) !== ''
@@ -4956,6 +5586,8 @@ function mo_selbsttest($datei, array $reiter, $test_offen = false)
      * geoeffnetem Reiter Test gefragt (selftest=1, spricht nicht), der Music Server nie. */
     list($mo_as, $mo_at) = mo_pruef_ansage($cfg, $test_offen);
     $add('PRUEF.ANSAGE', $mo_as, $mo_at);
+    list($mo_ms, $mo_mt) = meld_pruefzeile(mo_meld_block($cfg), mo_meld_bean($cfg), mo_meld_k());
+    $add('SIGNALMELDUNG.F_TEST', $mo_ms === -1 ? 2 : $mo_ms, mw_e($mo_mt));
 
     /* --- U6 (Durchgang 01.10.2026, Regeln/04, BatterieBMS 0.9.17): zuerst der
      * Schalter DIESES Plugins, dann das Gateway. Gemessen bis 1.1.14: bei
@@ -5498,7 +6130,8 @@ function mo_ansage_anlass_sprache($a, $cfg = null)
 {
     if ($cfg === null) { $cfg = mo_config(); }
     return in_array((string) $a, array('fehler', 'fertig', 'messer', 'akku'), true) && is_array($cfg)
-        && isset($cfg['notify']) && is_array($cfg['notify']) && !empty($cfg['notify']['audio']);
+        && isset($cfg['notify']) && is_array($cfg['notify']) && !empty($cfg['notify']['audio']) && !empty($cfg['notify'][(string) $a])
+        && ansage_hoerbar(mo_tts($cfg), mo_ansage_regeln($cfg), mo_ansage_k());
 }
 
 /** Der wirksame Block 'meldung' fuer den Betrieb (ungueltig gespeichert gilt als aus und wird im Formular genannt). */
@@ -5549,6 +6182,19 @@ function mo_meld_nur_ansage(array $l, $cfg = null)
     return $aus;
 }
 
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function mo_meld_nachholen($s, $stand, $jetzt)
+{
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = mo_paths()['datadir'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = mo_config();
+        $a = strtok($s, '|');
+        return array('block' => mo_meld_block($c), 'm' => mo_meld_block($c)['sperre_min'], 'a' => mo_ansage_regeln($c)['sperre_min'], 'ordner' => $d,
+            'ansage' => mo_ansage_anlass_sprache($a, $c));
+    });
+}
+
 /** Die Eintraege an SignalBot melden. Protokoll: eine Zeile, wenn gesendet oder gescheitert (nie der Text). */
 function mo_meld_senden(array $l, $cfg = null)
 {
@@ -5571,7 +6217,7 @@ function mo_meld_test()
 }
 
 /** Der Block im Einstellungsformular (unter den Ansage-Regeln, im selben Formular), mit Lage und Knopf. */
-function mo_meld_form_html($cfg = null)
+function mo_meld_form_html($cfg = null, array $h = array())
 {
     if ($cfg === null) { $cfg = mo_config(); }
     $e = function ($s) { return htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8'); };
@@ -5581,7 +6227,7 @@ function mo_meld_form_html($cfg = null)
      * loest den ersten Absendeknopf des Formulars aus; sie soll speichern wie bisher, nicht die Testmeldung senden. */
     $o[] = '<button data-role="none" type="submit" tabindex="-1" aria-hidden="true" style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden"></button>';
     $o[] = '<h3>' . $e(meld_t('TITEL', $k)) . '</h3>';
-    $o[] = meld_formular_html(mo_meld_block($cfg), mo_meld_anlaesse(), array(), $k);
+    $o[] = meld_formular_html(mo_meld_block($cfg), mo_meld_anlaesse(), $h, $k);
     list(, $lage) = meld_pruefzeile(mo_meld_block($cfg), mo_meld_bean($cfg), $k);
     $o[] = '<div class="sm-hilfe">' . $e(meld_t('F_TEST', $k) . ' ' . $lage) . '</div>';
     $o[] = '<div class="sm-knopfreihe"><button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="meld_test" value="1">'
