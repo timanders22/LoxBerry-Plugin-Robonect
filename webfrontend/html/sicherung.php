@@ -478,7 +478,7 @@ if (PHP_SAPI !== 'cli') {
 
 if (!defined('SICHERUNG_FASSUNG')) {
 
-define('SICHERUNG_FASSUNG', '1.3.0');
+define('SICHERUNG_FASSUNG', '1.3.1');
 /** Groesste Sicherungsdatei, die gelesen wird (Byte). */
 define('SICHERUNG_MAX_BYTE', 262144);
 /** Feldname des Hakens "Zurueckspielen bestaetigen" (seit 1.1.0; Wert 1). */
@@ -1892,12 +1892,23 @@ function sicherung_lade_geheim(array $b, $name)
 /** 1.3.0: ein Wert fuer die Anzeige, in dem jedes geheime Unterfeld (sicherung_lade_geheim()) durch *** ersetzt ist. */
 function sicherung_lade_maskieren(array $b, $name, $w)
 {
-    if (!is_array($w)) { return $w; }
+    if (!is_array($w)) { return sicherung_lade_heikel($name, $w); }
     foreach ($w as $k => $x) {
         $n = is_int($k) ? $name . '[' . ($k + 1) . ']' : $name . '.' . sicherung_name($k);
         $w[$k] = sicherung_lade_geheim($b, $n) ? '***' : sicherung_lade_maskieren($b, $n, $x);
     }
     return $w;
+}
+
+/** 1.3.1: ein Einzelwert fuer die Anzeige: *** bei einem Feldnamen, der nach Zugang klingt, und statt name:kennwort@. */
+function sicherung_lade_heikel($name, $w)
+{
+    if (!is_string($w) || $w === '') { return $w; }
+    $t = preg_split('/[.\[]/', (string) $name);
+    $l = rtrim((string) end($t), '0123456789]');
+    if ($l === '' && count($t) > 1) { $l = (string) $t[count($t) - 2]; }
+    if (preg_match('/pass|kennw|passwor|token|secret|geheim|api_?key|(^|_)(pw|pin|psk|auth)$/i', $l) === 1) { return '***'; }
+    return (string) preg_replace('~(://)[^\s@"\']{1,256}@|[^\s/:@"\']{0,128}:(?!//)[^\s@"\']{1,256}@~', '$1***@', $w);
 }
 
 /** 1.3.0: ein Wert fuer die PRUEFUNG beim Laden, in dem jedes geheime Unterfeld, das Text ist, leer ('') steht.
@@ -2032,6 +2043,7 @@ function sicherung_lade_beanstandungen(array $b, $datei, array $verwendet)
     $eintrag = function ($name, $pfad, $grund, $text) use ($b, $datei, $verwendet) {
         $geheim = sicherung_lade_geheim($b, $name);
         $hd = is_array($pfad) ? sicherung_pfad_holen($datei, $pfad) : array(false, null);
+        if (is_array($pfad) && count($pfad) === 1 && is_string($hd[1]) && isset($b['vorgaben'][$pfad[0]]) && is_array($b['vorgaben'][$pfad[0]])) { $hd[1] = '***'; }
         $hv = is_array($pfad) ? sicherung_pfad_holen($verwendet, $pfad) : array(false, null);
         /* Ein ungeheimes Feld, das geheime Unterfelder traegt (ein abgewiesener Block tts mit alexa_token), zeigt
          * diese als *** - die Werte selbst bleiben fuer sicherung_lade_behalten() und _uebernehmen_stand() in der
@@ -3860,6 +3872,14 @@ function sicherung_selbsttest()
                                                     sicherung_lade_geheim(array('geheim' => array('geraete[].kennwort')), 'geraete[3].kennwort'),
                                                     sicherung_lade_geheim(array(), 'thema'), sicherung_lade_geheim(array(), 'aktionstoken_alt')),
            array(true, true, false, false));
+    $pruef('lade: heikel', array(sicherung_lade_heikel('cams[2].pass', 'x1'), sicherung_lade_heikel('mqtt_pw', 'x1'), sicherung_lade_heikel('tokens[3]', 'x1'),
+               sicherung_lade_heikel('url', 'http://a:b:c/d@192.168.1.5/x'), sicherung_lade_heikel('url', 'rtsp://:b@h'), sicherung_lade_heikel('url', 'http://h:80/x'),
+               sicherung_lade_heikel('mail', 'a@example.com'), sicherung_lade_heikel('takt', 5), sicherung_lade_heikel('pass', '')),
+           array('***', '***', '***', 'http://***@192.168.1.5/x', 'rtsp://***@h', 'http://h:80/x', 'a@example.com', 5, ''));
+    $mB = array('vorgaben' => array('tts' => array('mode' => 'aus'), 'cams' => array()), 'pruefen' => function () { return 'nein'; });
+    $mL = array();
+    foreach (sicherung_lade_beanstandungen($mB, array('tts' => 'Geheim1', 'cams' => array(array('pass' => 'Geheim2', 'url' => 'http://u:Geheim3@h/'), 'Geheim4:Geheim5@h')), $mB['vorgaben']) as $x) { $mL[] = sicherung_lade_wert($x['gespeichert']); }
+    $pruef('lade: kein Zugang in der Anzeige', array(count($mL), strpos(implode(' ', $mL), 'Geheim')), array(2, false));
     // Knopf mit Haken: angezeigte Werte uebernehmen (Entscheidung 24.11.2026)
     list($uS, $uN) = sicherung_lade_uebernehmen_stand($dL, $vL, $lb);
     $pruef('lade: uebernehmen - Namen', $uN, array('aktionstoken', 'thema', 'takt', 'tts.alexa_token', 'erlaubt', 'befehle[2].stufe'));

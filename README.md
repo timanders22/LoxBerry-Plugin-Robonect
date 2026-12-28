@@ -18,6 +18,15 @@ Die Bausteine der beiden Baustein-Listen aus dem Reiter *Einbindung in Loxone* s
 auf den Seiten „Robonect“ und „Robonect Steuerung“ im [LoxBerry-Plugins Musterprojekt](https://github.com/timanders22/LoxBerry-Plugins-Musterprojekt),
 einer gemeinsamen Projektdatei mit allen Plugin-Seiten und Vorlagen.
 
+## Neu in 1.1.47
+
+- **Zeitplan in „Standby“:** Steht der Mäher auf Automatik und wartet auf die nächste Mähzeit, meldet er für den Timer den Wert 2 (`TIMER`, MQTT `timer`). Der Statusbaustein „Betriebsart“ aus der Baustein-Liste kannte nur 0 und 1 und zeigte dann „Automatik, kein Timer aktiv“. Jetzt gibt es eine eigene Zeile: „Automatik, Timer in Standby – wartet auf die nächste Mähzeit“.
+- **Zurückgestellte Uhr:** Sprang die Uhr des LoxBerry zurück, hielt das Plugin den letzten Stand des Mähers fest, bis die alte Uhrzeit wieder erreicht war; Loxone bekam so lange alte Werte. Zeitstempel in der Zukunft zählen jetzt nicht mehr, der nächste Minutenlauf fragt den Mäher neu. Auch die Befehlsbrücke (1.0.7) nimmt denselben MQTT-Befehl nach einem solchen Sprung wieder an, statt ihn weiter als „wiederholt“ abzulehnen.
+- **Kennwörter in Beanstandungen:** Nennt das Plugin einen ungültigen Eintrag aus der Einstellungsdatei, zeigt es darin auch ein Kennwort innerhalb einer Adresse (`http://name:kennwort@…`) nur noch als `***`. Die eigenen Kennwort- und Tokenfelder waren schon vorher unkenntlich.
+- **Importvorlage:** `MOWER_TIMER` ist jetzt ein Analogeingang von -1 bis 2; bisher war er digital und konnte nur 0 und 1 zeigen.
+- **Bestehende Anlagen** ändern sich nicht von selbst. Im Statusbaustein die Zeile „V1 = 0 und V2 = 2“ vor „V1 = 0“ ergänzen. Wer die Werte über HTTP holt, stellt den Eingang `MOWER_TIMER` in Loxone Config auf analog um, mit 2 als größtem Wert; über MQTT ist am Eingang nichts zu ändern. Thema, Feldname und die Werte 0, 1 und -1 bedeuten dasselbe wie bisher.
+- **Ansagen:** Die Korrektur aus 1.1.46, nach der Sprechtoken und Geräteadresse bei einem ungültigen Eintrag erhalten bleiben, steckt jetzt im gemeinsamen Baustein (1.5.4). Am Verhalten ändert sich dadurch nichts.
+
 ## Neu in 1.1.46
 
 **Neu im Reiter „Schaubild“**
@@ -1138,7 +1147,8 @@ hinter dem MQTT-Gateway —, stellt sie so ein:
 | `CODE` | `code` | -1 | 99 | | -1 (über MQTT flüchtig) |
 | `MODUS` | `modus` | -1 | 99 | | -1 (über MQTT: letzter Messwert bleibt) |
 | `BATT` | `batterie` | -1 | 100 | % | -1 |
-| `MAEHT`, `LAEDT`, `MESSERWARN`, `TIMER` | `maeht`, `laedt`, `messer_warn`, `timer` | -1 | 1 | | -1 (über MQTT: letzter Messwert bleibt) |
+| `MAEHT`, `LAEDT`, `MESSERWARN` | `maeht`, `laedt`, `messer_warn` | -1 | 1 | | -1 (über MQTT: letzter Messwert bleibt) |
+| `TIMER` (0 aus, 1 aktiv, 2 Standby) | `timer` | -1 | 2 | | -1 (über MQTT: letzter Messwert bleibt) |
 | `FEHLER` | `fehler` | 0 | 10000 | | 0 (über MQTT: letzter Messwert bleibt) |
 | `STUNDEN` | `stunden` | -1 | 100000 | h | -1 |
 | `DAUER` | `dauer` | -1 | 10000 | min | -1 |

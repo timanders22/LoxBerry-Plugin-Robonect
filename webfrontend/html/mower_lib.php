@@ -847,7 +847,8 @@ function mo_log_if_changed($key, $line, $klasse = '', $frist = 3600) {
     $vergleich = ($klasse !== '') ? 'klasse' : 'line';
     $jetzt = ($klasse !== '') ? $klasse : $line;
     $neu = ($alt[$vergleich] === null) || ((string) $alt[$vergleich] !== (string) $jetzt);
-    $ueberfaellig = (time() - (int) $alt['ts']) >= max(60, (int) $frist);
+    $seit = time() - (int) $alt['ts'];
+    $ueberfaellig = $seit < -5 || $seit >= max(60, (int) $frist);
     if (!$neu && !$ueberfaellig) {
         $alt['zahl'] = (int) $alt['zahl'] + 1;
         mo_write_json($f, $alt);
@@ -904,11 +905,15 @@ function mo_log_if_changed($key, $line, $klasse = '', $frist = 3600) {
 /** Wie lange ein stummer Maeher als stumm gilt, in Sekunden. */
 define('MO_STUMM_SEK', 60);
 
-/** Merker: antwortet dieser Maeher gerade nicht? */
-function mo_stumm($dev) {
-    $f = mo_tmpdir() . '/stumm_' . (int) $dev;
-    return (is_file($f) && time() - filemtime($f) < MO_STUMM_SEK) ? 1 : 0;
+/** Juenger als $frist Sekunden? Ein Zeitstempel in der Zukunft (Uhr zurueckgestellt) zaehlt nicht. */
+function mo_datei_frisch($f, $frist) {
+    if (!is_file($f)) { return false; }
+    $alter = time() - (int) @filemtime($f);
+    return $alter >= -5 && $alter < $frist;
 }
+
+/** Merker: antwortet dieser Maeher gerade nicht? */
+function mo_stumm($dev) { return mo_datei_frisch(mo_tmpdir() . '/stumm_' . (int) $dev, MO_STUMM_SEK) ? 1 : 0; }
 function mo_stumm_setzen($dev) { @touch(mo_tmpdir() . '/stumm_' . (int) $dev); }
 /* A24 (06.09.2026, gemessen): ohne die Wache erzeugte JEDER erfolgreiche
  * Abruf zwei Meldungen "unlink(/tmp/robonect/stumm_1): No such file or
@@ -1236,7 +1241,7 @@ function mo_state($dev = 1, $force = false, $stumm_beachten = true) {
     $dev = max(1, (int) $dev);
     $m = mo_mower($dev);
     $cache = mo_tmpdir() . '/state_' . $dev . '.json';
-    if (!$force && is_file($cache) && time() - filemtime($cache) < max(5, (int) $cfg['cache_sec'])) {
+    if (!$force && mo_datei_frisch($cache, max(5, (int) $cfg['cache_sec']))) {
         $c = json_decode((string) file_get_contents($cache), true);
         if (is_array($c)) { return $c; }
     }
@@ -2914,8 +2919,9 @@ function mo_lauf_lesen()
 function mo_lauf_vermerken($ok, array $gut = array())
 {
     $a = mo_lauf_lesen();
-    $neu = array('ts' => time(), 'zaehler' => ((int) $a['zaehler'] + 1) % 1000,
-                 'ok' => $ok ? 1 : 0, 'gut' => array_fill_keys($gut, time()) + $a['gut']);
+    $jetzt = time();
+    $neu = array('ts' => $jetzt, 'zaehler' => ((int) $a['zaehler'] + 1) % 1000, 'ok' => $ok ? 1 : 0,
+                 'gut' => array_fill_keys($gut, $jetzt) + array_map(function ($t) use ($jetzt) { return min($t, $jetzt); }, $a['gut']));
     meld_merker_schreiben(mo_lauf_datei(), (string) json_encode($neu));
     return $neu;
 }
@@ -3577,12 +3583,7 @@ function mo_tts($cfg = null)
     if ($cfg === null) { $cfg = mo_config(); }
     list($t) = ansage_unbekannte_verwerfen(isset($cfg['tts']) && is_array($cfg['tts']) ? $cfg['tts'] : array());
     $t += array('mode' => 'musicserver');
-    $b = ansage_block_oder_aus($t, mo_ansage_modi());
-    $l = ansage_block_mangel();
-    if ($l && $l['block'] === null) {
-        foreach ($t as $s => $w) { if ($s !== 'mode' && !isset($l['ungueltig']['tts.' . $s])) { $b[$s] = $w; } }
-    }
-    return $b;
+    return ansage_block_oder_aus($t, mo_ansage_modi());
 }
 
 /**
@@ -3601,12 +3602,10 @@ function mo_pruef_ansage(array $cfg, $offen)
 }
 
 function mo_ann_active($dev = 1) {
-    $f = mo_paths()['tmp'] . '/ann_' . (int) $dev;
-    return (is_file($f) && time() - filemtime($f) < 600) ? 1 : 0;
+    return mo_datei_frisch(mo_paths()['tmp'] . '/ann_' . (int) $dev, 600) ? 1 : 0;
 }
 function mo_ptest_active() {
-    $f = mo_paths()['tmp'] . '/ptest';
-    return (is_file($f) && time() - filemtime($f) < 300) ? 1 : 0;
+    return mo_datei_frisch(mo_paths()['tmp'] . '/ptest', 300) ? 1 : 0;
 }
 
 /**
@@ -3999,7 +3998,8 @@ function mo_felder() {
                               '-1 = nicht bekannt'),
         'WLAN'       => array(1, -999, 0, 'dBm', 'WLAN-Signalstärke',
                               '-999 = nicht bekannt; 0 wäre hier das beste Signal'),
-        'TIMER'      => array(0, -1, 1,   '',    '1 = Timer aktiv', '-1 = nicht bekannt'),
+        'TIMER'      => array(1, -1, 2,   '',    'Timer: 0 aus, 1 aktiv, 2 Standby',
+                              'Standby = auf Automatik, wartet auf die nächste Mähzeit; -1 = nicht bekannt'),
         'ANN'        => array(0, 0, 1,    '',    'Meldefenster aktiv'),
         'AUDIO'      => array(0, 0, 1,    '',    'Ansage freigegeben'),
         'PUSH'       => array(0, 0, 1,    '',    'Push freigegeben'),
@@ -5142,7 +5142,7 @@ function mo_sicherung_mangel()
 function mo_endpunkt_probe($frisch = false)
 {
     $cache = mo_paths()['datadir'] . '/endpunkt.json';
-    if (!$frisch && is_file($cache) && time() - filemtime($cache) < 300) {
+    if (!$frisch && mo_datei_frisch($cache, 300)) {
         $c = mo_json_lesen($cache);
         if (isset($c['ok'])) { return $c; }
     }

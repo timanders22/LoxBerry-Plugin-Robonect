@@ -345,7 +345,7 @@ if (PHP_SAPI !== 'cli') {
 
 if (!defined('ANSAGE_FASSUNG')) {
 
-define('ANSAGE_FASSUNG', '1.5.3');
+define('ANSAGE_FASSUNG', '1.5.4');
 
 /** Ab dieser Fassung nimmt das Plugin Dashboard Ansagen an (seit 1.4.0). */
 define('ANSAGE_TAFEL_MIN', '0.9.40');
@@ -4519,6 +4519,19 @@ function ansage_selbsttest()
     $z152 = ansage_pruefzeile($b152, false, $k152);
     $pruef('152 ungueltiger Eintrag wird genannt', array($z152[0], strpos($z152[1], 'ungueltig tts.port: ') === 0, substr($z152[1], -10)), array(0, true, 'bleibt aus'));
     $pruef('152 auch in der Lage der Regeln', ansage_regel_lage($b152, ansage_regeln_vorgaben(), $k152, false)[0], $z152);
+    $v154 = array('mode' => 'alexang', 'ip' => '192.168.1.5', 'port' => 7091, 'alexa_token' => 'Sprech0123456789', 'google_token' => 'Google0123456789',
+                  'ziele' => array(array('art' => 'cc4lox', 'wo' => '', 'laut' => -1, 'sprache' => '', 'ein' => 1)));
+    foreach (array(array('volume', 999, 8), array('lang', 'xx yy', 'de'), array('mode', 'boese', 'aus'), array('fremd', 1, null)) as $f154) {
+        $b154 = ansage_block_oder_aus(array($f154[0] => $f154[1]) + $v154);
+        $pruef('154 ungueltig ' . $f154[0] . ': aus, der Rest bleibt', array($b154['mode'], isset($b154[$f154[0]]) ? $b154[$f154[0]] : null,
+               $b154['alexa_token'], $b154['google_token'], $b154['ip'], $b154['ziele']),
+               array('aus', $f154[2], $v154['alexa_token'], $v154['google_token'], $v154['ip'], $v154['ziele']));
+    }
+    $b154 = ansage_block_oder_aus(array('alexa_token' => "kaputt\n") + $v154);
+    $pruef('154 kaputtes Sprechtoken faellt weg', array($b154['mode'], $b154['alexa_token'], $b154['google_token']), array('aus', '', $v154['google_token']));
+    $pruef('154 geltend: gueltig', ansage_block_geltend(ansage_block_pruefen($v154)), ansage_vervollstaendigen($v154, 'aus')[0]);
+    $pruef('154 geltend: kein Feld', ansage_block_geltend(ansage_block_pruefen('x')), ansage_vorgaben('aus'));
+    $pruef('154 gueltig bleibt an', ansage_block_oder_aus($v154)['mode'], 'alexang');
     $b152 = ansage_block_oder_aus(array('mode' => 'aus'));
     $pruef('152 bewusst aus bleibt aus', ansage_pruefzeile($b152, false, $k152), array(-2, 'aus'));
     ansage_block_oder_aus(array('mode' => 'boese'));
@@ -6472,14 +6485,29 @@ function ansage_werk_block()
     return $b;
 }
 
-/** Ein gespeicherter Block, geprueft und vervollstaendigt; ein ungueltiger gilt als 'aus' - er schaltet nie etwas ein. */
+/** Ein gespeicherter Block, geprueft und vervollstaendigt; ein ungueltiger gilt als 'aus' - er schaltet nie etwas ein. Seine gueltigen Eintraege (Sprechtoken, Adresse, Ziele) bleiben. */
 function ansage_block_oder_aus($tts, $modi = null)
 {
     $g = '';
     $p = ansage_wert_pruefen($tts, $g, $modi);
-    ansage_block_mangel($p === null && is_array($tts) ? ansage_block_pruefen($tts, $modi) : array());
-    if ($p === null) { $p = array('mode' => 'aus'); }
-    list($b) = ansage_vervollstaendigen($p, 'aus');
+    $e = $p === null && is_array($tts) ? ansage_block_pruefen($tts, $modi) : array();
+    ansage_block_mangel($e);
+    return ansage_block_geltend(array('block' => $p) + $e, $modi);
+}
+
+/** Der geltende Block zum Ergebnis $e von ansage_block_pruefen(): gueltig = wie gespeichert, sonst 'aus' mit den gueltigen Eintraegen (seit 1.5.4). */
+function ansage_block_geltend(array $e, $modi = null)
+{
+    $g = '';
+    $p = isset($e['block']) && is_array($e['block']) ? $e['block'] : null;
+    if ($p === null) {
+        $gut = array('mode' => 'aus');
+        foreach (isset($e['roh']) && is_array($e['roh']) ? $e['roh'] : array() as $s => $w) {
+            if ($s !== 'mode' && ansage_wert_pruefen(array($s => $w), $g, $modi) !== null) { $gut[$s] = $w; }
+        }
+        $p = ansage_wert_pruefen($gut, $g, $modi);
+    }
+    list($b) = ansage_vervollstaendigen($p === null ? array() : $p, 'aus');
     return $b;
 }
 

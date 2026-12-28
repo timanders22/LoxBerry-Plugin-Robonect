@@ -231,7 +231,7 @@ foreach ($mo_senden as $n => $st) {
     $sigf = mo_tmpdir() . '/mqtt_sig_' . $n . '.txt';
     $beat = mo_tmpdir() . '/mqtt_beat_' . $n;
     $old = is_file($sigf) ? (string) file_get_contents($sigf) : '';
-    $mo_voll = !is_file($beat) || time() - filemtime($beat) > 1800;
+    $mo_voll = !mo_datei_frisch($beat, 1801);
     $mo_art = $mo_voll ? 'voll' : ($sig !== $old ? 'aenderung' : '');
     if ($mo_art !== '' && mo_mqtt_publish($st, $n, $mo_art)) {
         @file_put_contents($sigf, $sig);

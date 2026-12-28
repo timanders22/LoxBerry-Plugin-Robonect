@@ -72,7 +72,7 @@
  * 1.0.6, Tabellenfassung bleibt 1: die Upgrade-Marke gilt auch, wenn sie bis 300 s voraus liegt. Selbsttest: ein Fall mehr.
  */
 
-define('BB_FASSUNG', '1.0.6');
+define('BB_FASSUNG', '1.0.7');
 define('BB_ZUORDNUNG_FASSUNG', 1);
 define('BB_SPERRE_VORGABE', 60);
 define('BB_SPERRE_MAX', 3600);
@@ -190,7 +190,7 @@ function bb_log($stufe, $text)
 /** Dieselbe Meldung hoechstens einmal je $sek Sekunden (Dauerzustand, Regeln/03). */
 function bb_log_gebremst(array &$st, $schluessel, $stufe, $text, $sek)
 {
-    $jetzt = time();
+    $jetzt = bb_takt();
     if (isset($st['gebremst'][$schluessel]) && $jetzt - $st['gebremst'][$schluessel] < $sek) { return; }
     $st['gebremst'][$schluessel] = $jetzt;
     bb_log($stufe, $text);
@@ -543,7 +543,7 @@ function bb_stapel(array $zeilen, array &$st, array $z, array $e, $senden, $uhr)
             $gut = $text === 'angenommen';
             call_user_func($band, 'mqtt', $name, isset($wert['wert']) ? (string) $wert['wert'] : '', $gut, $gut ? '' : preg_replace('/^abgelehnt: /', '', $text));
         }
-        $st['letzter'] = array('name' => $name, 'ergebnis' => $text, 'zeit' => (int) call_user_func($uhr));
+        $st['letzter'] = array('name' => $name, 'ergebnis' => $text, 'zeit' => time());
         if ($wert !== null) { $st['letzter'] += $wert; }
     };
     foreach ($zeilen as $zeile) {
@@ -850,13 +850,19 @@ function bb_beim_ende()
     }
 }
 
+/** Sekunden seit dem Systemstart: springt nicht, wenn die Uhr gestellt wird. */
+function bb_takt()
+{
+    return hrtime(true) / 1000000000;
+}
+
 /** Warten in Sekundenschritten, Halt beachten, zustand.json frisch halten (Waechter misst ts). */
 function bb_warten($sek, array $p, array &$st, array $extra)
 {
-    $bis = time() + $sek;
-    $letzt = 0;
-    while (time() < $bis && !$GLOBALS['bb_halt']) {
-        if (time() - $letzt >= BB_ZUSTAND_TAKT) { bb_zustand_schreiben($p, $st, $extra); $letzt = time(); }
+    $bis = bb_takt() + $sek;
+    $letzt = -BB_ZUSTAND_TAKT;
+    while (bb_takt() < $bis && !$GLOBALS['bb_halt']) {
+        if (bb_takt() - $letzt >= BB_ZUSTAND_TAKT) { bb_zustand_schreiben($p, $st, $extra); $letzt = bb_takt(); }
         sleep(1);
     }
 }
@@ -901,7 +907,6 @@ function bb_dienst()
     bb_zustand_schreiben($p, $st, $extra);
     bb_log('INFO', 'gestartet (PID ' . $ich . ', Fassung ' . BB_FASSUNG . ', PHP ' . PHP_VERSION . ').');
     $warte = 10;
-    $uhr = function () { return microtime(true); };
     while (!$GLOBALS['bb_halt']) {
         $e = bb_einstellungen($z);
         if ($e === null) {
@@ -958,18 +963,18 @@ function bb_dienst()
         $extra['fehler'] = '';
         stream_set_blocking($rohr[1], false);
         stream_set_blocking($rohr[2], false);
-        $seit = time();
+        $seit = bb_takt();
         $puf = '';
         $epuf = '';
         $eof = false;
-        $naechst = time() + BB_ZUSTAND_TAKT;
+        $naechst = bb_takt() + BB_ZUSTAND_TAKT;
         bb_zustand_schreiben($p, $st, $extra);
         while (!$GLOBALS['bb_halt']) {
             $lesen = array($rohr[1]);
             if (is_resource($rohr[2]) && !feof($rohr[2])) { $lesen[] = $rohr[2]; }
             $w = null;
             $x = null;
-            $n = @stream_select($lesen, $w, $x, max(0, $naechst - time()));
+            $n = @stream_select($lesen, $w, $x, (int) ceil(max(0, $naechst - bb_takt())));
             if ($n === false) {
                 if ($GLOBALS['bb_halt']) { break; }
                 usleep(100000);
@@ -1029,7 +1034,7 @@ function bb_dienst()
                         bb_log_gebremst($st, 'quittung', 'WARN', 'Quittung liess sich nicht senden (mosquitto_pub).', 3600);
                     }
                 };
-                $erg = bb_stapel($zeilen, $st, $z, $e2, $senden, $uhr);
+                $erg = bb_stapel($zeilen, $st, $z, $e2, $senden, 'bb_takt');
                 bb_zustand_schreiben($p, $st, $extra);
                 if ($erg['ende']) {
                     bb_log('INFO', 'Haken aus - der Dienst endet.');
@@ -1042,7 +1047,7 @@ function bb_dienst()
                 }
             }
             if ($eof) { break; }
-            if (time() >= $naechst) {
+            if (bb_takt() >= $naechst) {
                 $e2 = bb_einstellungen($z);
                 if ($e2 !== null && !$e2['annehmen']) {
                     bb_log('INFO', 'Haken aus - der Dienst endet.');
@@ -1058,7 +1063,7 @@ function bb_dienst()
                     break;
                 }
                 bb_zustand_schreiben($p, $st, $extra);
-                $naechst = time() + BB_ZUSTAND_TAKT;
+                $naechst = bb_takt() + BB_ZUSTAND_TAKT;
             }
         }
         bb_kind_beenden();
@@ -1066,10 +1071,10 @@ function bb_dienst()
         $extra['kind_pid'] = 0;
         if ($eof && !$GLOBALS['bb_halt']) { usleep(300000); }   // kam das Ende mit einem Halt? Signal abwarten
         if ($GLOBALS['bb_halt']) { break; }
-        if ($eof && time() - $seit < 60) {
+        if ($eof && bb_takt() - $seit < 60) {
             $extra['fehler'] = 'Anmeldung abgewiesen oder Broker nicht erreichbar';
             bb_log_gebremst($st, 'anmeldung', 'WARN', "Anmeldung als '" . $b['user'] . "' abgewiesen oder Broker nicht erreichbar"
-                . ' (mosquitto_sub endete nach ' . (time() - $seit) . ' s) - neuer Versuch in ' . $warte . ' s.', 3600);
+                . ' (mosquitto_sub endete nach ' . (int) (bb_takt() - $seit) . ' s) - neuer Versuch in ' . $warte . ' s.', 3600);
             bb_warten($warte, $p, $st, $extra);
             $warte = min(60, $warte * 2);
         } else {
@@ -1607,6 +1612,10 @@ function bb_selbsttest()
     $lauf(array($Z('laut', '42')));
     $pruef(count($auf) === 1 && $auf[0][0] === '42' && $q === array('laut=angenommen'), 'gueltiger Befehl');
     $pruef($st['letzter']['name'] === 'laut' && $st['letzter']['wert'] === '42', 'letzter Befehl');
+    $pruef(abs($st['letzter']['zeit'] - time()) < 60, 'letzter Befehl traegt die Uhrzeit, nicht den Takt');
+    $takt = bb_takt();
+    usleep(2000);
+    $pruef(bb_takt() > $takt && bb_takt() - $takt < 60, 'Takt laeuft vorwaerts, in Sekunden');
     $neu();
     $lauf(array($Z('laut', '42', '1')));
     $pruef(!$auf && !$q && $st['zaehler']['verworfen'] === 1, 'retained verworfen, keine Quittung');
